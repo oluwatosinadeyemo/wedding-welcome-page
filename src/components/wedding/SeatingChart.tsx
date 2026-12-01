@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,31 +13,15 @@ import { useToast } from "@/hooks/use-toast";
 import {
   Users, MapPin, Loader2, X, Pencil, Check, Download, Search, LayoutGrid, Printer, Map as MapIcon, UserPlus, Crown,
 } from "lucide-react";
-import { buildSlots, normaliseConfig } from "@/lib/hall-layout";
+import { buildSlots, compareTableNames, DEFAULT_HALL_CONFIG, normaliseConfig, type HallConfig } from "@/lib/hall-layout";
+import { useSeatingGuests, type SeatingGuest } from "@/hooks/use-seating-guests";
 import tpLogo from "@/assets/tp-logo.png";
 import { buildTableListsPdf } from "@/lib/table-lists-pdf";
 import { deliverFile } from "@/lib/download-file";
 import FloorPlanEditor from "./FloorPlanEditor";
 
-const TABLE_CAPACITY = 10;
 
-interface GuestEntry {
-  id: string;
-  full_name: string;
-  party_size: number;
-  side: string | null;
-  table_assignment: string | null;
-  checked_in: boolean;
-  rsvps: { attending: string }[] | null;
-}
-
-const sideColor = (side: string | null) => {
-  if (!side) return "bg-muted-foreground/30";
-  const l = side.toLowerCase();
-  if (l.includes("bride")) return "bg-purple-400";
-  if (l.includes("groom")) return "bg-blue-400";
-  return "bg-muted-foreground/30";
-};
+type GuestEntry = SeatingGuest;
 
 const SideBadge = ({ side }: { side: string | null }) => {
   if (!side) return null;
@@ -55,16 +39,16 @@ const SideBadge = ({ side }: { side: string | null }) => {
 };
 
 // ─── CapacityBar ─────────────────────────────────────────────────────────────
-const CapacityBar = ({ seats, side }: { seats: number; side?: string | null }) => {
-  const pct = Math.min(100, (seats / TABLE_CAPACITY) * 100);
-  const isOver = seats > TABLE_CAPACITY;
-  const isFull = seats === TABLE_CAPACITY;
-  const barColor = isOver ? "bg-destructive" : seats >= TABLE_CAPACITY * 0.8 ? "bg-yellow-500" : "bg-primary";
+const CapacityBar = ({ seats, capacity }: { seats: number; capacity: number }) => {
+  const pct = Math.min(100, (seats / capacity) * 100);
+  const isOver = seats > capacity;
+  const isFull = seats === capacity;
+  const barColor = isOver ? "bg-destructive" : seats >= capacity * 0.8 ? "bg-yellow-500" : "bg-primary";
   return (
     <div className="mt-2 mb-3">
       <div className="flex items-center justify-between text-xs mb-1">
         <span className={isOver ? "text-destructive font-medium" : isFull ? "text-yellow-500 font-medium" : "text-muted-foreground"}>
-          {seats} / {TABLE_CAPACITY} seats{isOver ? " · over capacity" : isFull ? " · full" : ""}
+          {seats} / {capacity} seats{isOver ? " · over capacity" : isFull ? " · full" : ""}
         </span>
       </div>
       <div className="h-1.5 rounded-full bg-muted/30 overflow-hidden">
@@ -76,8 +60,8 @@ const CapacityBar = ({ seats, side }: { seats: number; side?: string | null }) =
 
 // ─── SeatingChart ─────────────────────────────────────────────────────────────
 const SeatingChart = () => {
-  const [guests, setGuests] = useState<GuestEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Shared with Table Layout: declined guests drop out and RSVP changes show up live.
+  const { guests, setGuests, loading, refresh: fetchGuests } = useSeatingGuests();
   const [viewMode, setViewMode] = useState<"list" | "plan">("list");
   const [selectedGuest, setSelectedGuest] = useState<GuestEntry | null>(null);
   const [assignInput, setAssignInput] = useState("");
@@ -91,7 +75,9 @@ const SeatingChart = () => {
   const { toast } = useToast();
   const [printTables, setPrintTables] = useState<string[] | null>(null);
   // VIP long tables always get a card, even before anyone is seated there.
-  const [vipTables, setVipTables] = useState<string[]>(["VIP 1", "VIP 2"]);
+  // Chair counts and VIP names come from the floor plan, so every view agrees on capacity.
+  const [hall, setHall] = useState<HallConfig>(DEFAULT_HALL_CONFIG);
+  const vipTables = useMemo(() => buildSlots(hall).filter(s => s.kind === "vip").map(s => s.label), [hall]);
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [addSearch, setAddSearch] = useState("");
   const [addSelected, setAddSelected] = useState<Set<string>>(new Set());
@@ -99,7 +85,7 @@ const SeatingChart = () => {
   useEffect(() => {
     (async () => {
       const { data } = await supabase.from("hall_layout").select("config").eq("id", "main").maybeSingle();
-      setVipTables(buildSlots(normaliseConfig(data?.config)).filter(s => s.kind === "vip").map(s => s.label));
+      if (data?.config) setHall(normaliseConfig(data.config));
     })();
   }, []);
 
@@ -128,26 +114,6 @@ const SeatingChart = () => {
   }, [printTables]); // eslint-disable-line react-hooks/exhaustive-deps
 
 
-  const fetchGuests = useCallback(async () => {
-    setLoading(true);
-    const { data } = await (supabase.from("guests" as any) as any)
-      .select("id, full_name, party_size, side, table_assignment, checked_in, rsvps(attending)")
-      .order("full_name");
-    if (data)
-      setGuests((data as GuestEntry[]).filter((g) => g.rsvps?.[0]?.attending !== "no"));
-    setLoading(false);
-  }, []);
-
-  useEffect(() => { fetchGuests(); }, [fetchGuests]);
-
-  // Real-time sync
-  useEffect(() => {
-    const channel = supabase
-      .channel("guests-seating")
-      .on("postgres_changes" as any, { event: "*", schema: "public", table: "guests" }, () => fetchGuests())
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [fetchGuests]);
 
   const tableMap = useMemo(() => {
     const map = new Map<string, GuestEntry[]>();
@@ -163,16 +129,11 @@ const SeatingChart = () => {
   const unassigned = useMemo(() => guests.filter((g) => !g.table_assignment), [guests]);
 
   const allTableNames = useMemo(
-    () => Array.from(tableMap.keys()).sort((a, b) => {
-      const na = parseInt(a.replace(/\D/g, ""), 10);
-      const nb = parseInt(b.replace(/\D/g, ""), 10);
-      if (!isNaN(na) && !isNaN(nb)) return na - nb;
-      return a.localeCompare(b);
-    }),
+    () => Array.from(tableMap.keys()).sort(compareTableNames),
     [tableMap]
   );
 
-  const totalSeats = (gs: GuestEntry[]) => gs.reduce((s, g) => s + g.party_size, 0);
+  const totalSeats = (gs: GuestEntry[]) => gs.reduce((s, g) => s + g.seats, 0);
   const searchLower = globalSearch.toLowerCase();
   const filteredTableNames = globalSearch
     ? allTableNames.filter(name => name.toLowerCase().includes(searchLower) || tableMap.get(name)!.some(g => g.full_name.toLowerCase().includes(searchLower)))
@@ -266,7 +227,7 @@ const SeatingChart = () => {
   };
 
   const handleExportCSV = () => {
-    const rows = [["Name", "Table", "Party Size", "Side", "Checked In"]];
+    const rows = [["Name", "Table", "Seats", "Side", "Checked In"]];
     const sorted = [...guests].sort((a, b) =>
       (a.table_assignment ?? "").localeCompare(b.table_assignment ?? "")
     );
@@ -274,7 +235,7 @@ const SeatingChart = () => {
       rows.push([
         g.full_name,
         g.table_assignment || "Unassigned",
-        String(g.party_size),
+        String(g.seats),
         g.side || "",
         g.checked_in ? "Yes" : "No",
       ]);
@@ -300,6 +261,7 @@ const SeatingChart = () => {
 
   // VIP cards lead the list; empty ones stay visible so guests can be added to them.
   const isVip = (name: string) => vipTables.some(v => v.toLowerCase() === name.trim().toLowerCase());
+  const capacityOf = (name: string) => (isVip(name) ? hall.vipSeats : hall.seatsPerTable);
   const vipCards = vipTables.filter(v =>
     !globalSearch || v.toLowerCase().includes(searchLower) || filteredTableNames.some(n => n.trim().toLowerCase() === v.toLowerCase())
   ).map(v => allTableNames.find(n => n.trim().toLowerCase() === v.toLowerCase()) ?? v);
@@ -492,7 +454,7 @@ const SeatingChart = () => {
                   </span>
                 </div>
 
-                <CapacityBar seats={seats} />
+                <CapacityBar seats={seats} capacity={capacityOf(tableName)} />
 
                 <div className="space-y-1.5">
                   {visibleGuests.map((g) => (
@@ -503,7 +465,7 @@ const SeatingChart = () => {
                           <SideBadge side={g.side} />
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {g.party_size > 1 ? `Party of ${g.party_size}` : "1 seat"}
+                          {g.seats > 1 ? `Party of ${g.seats}` : "1 seat"}
                           {g.checked_in ? " · ✓ checked in" : ""}
                         </p>
                       </div>
@@ -563,7 +525,7 @@ const SeatingChart = () => {
             <p className="text-sm text-muted-foreground">
               Assigning{" "}
               <span className="text-foreground font-medium">{selectedGuest?.full_name}</span>
-              {selectedGuest && selectedGuest.party_size > 1 ? ` (party of ${selectedGuest.party_size})` : ""}
+              {selectedGuest && selectedGuest.seats > 1 ? ` (party of ${selectedGuest.seats})` : ""}
             </p>
             <div>
               <Input
@@ -649,7 +611,7 @@ const SeatingChart = () => {
             />
             {addingTo && (
               <p className="text-xs text-muted-foreground">
-                {totalSeats(tableMap.get(addingTo) ?? []) + guests.filter(g => addSelected.has(g.id)).reduce((n, g) => n + g.party_size, 0)} / {TABLE_CAPACITY} seats after adding
+                {totalSeats(tableMap.get(addingTo) ?? []) + guests.filter(g => addSelected.has(g.id)).reduce((n, g) => n + g.seats, 0)} / {capacityOf(addingTo)} seats after adding
               </p>
             )}
             <div className="max-h-72 overflow-y-auto space-y-1 pr-1">
@@ -667,7 +629,7 @@ const SeatingChart = () => {
                     <span className="flex-1 min-w-0">
                       <span className="block text-sm text-foreground truncate">{g.full_name}</span>
                       <span className="block text-xs text-muted-foreground">
-                        {g.party_size > 1 ? `Party of ${g.party_size}` : "1 seat"} · {g.table_assignment ? `moves from ${g.table_assignment}` : "Unassigned"}
+                        {g.seats > 1 ? `Party of ${g.seats}` : "1 seat"} · {g.table_assignment ? `moves from ${g.table_assignment}` : "Unassigned"}
                       </span>
                     </span>
                     <SideBadge side={g.side} />
@@ -728,7 +690,7 @@ const UnassignedPool = ({
               <SideBadge side={g.side} />
             </div>
             <p className="text-xs text-muted-foreground">
-              {g.party_size > 1 ? `Party of ${g.party_size}` : "1 seat"}
+              {g.seats > 1 ? `Party of ${g.seats}` : "1 seat"}
             </p>
           </div>
           <button

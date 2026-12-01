@@ -10,27 +10,22 @@ import { useToast } from "@/hooks/use-toast";
 import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, normaliseConfig, planRightWingRenumber, Slot, WING_LABEL } from "@/lib/hall-layout";
 import FloorPlanSvg, { readFloorPlanTheme } from "./FloorPlanSvg";
 import DownloadPlanButton from "./DownloadPlanButton";
+import { useSeatingGuests, type SeatingGuest } from "@/hooks/use-seating-guests";
 
-interface GuestEntry {
-  id: string;
-  full_name: string;
-  party_size: number;
-  side: string | null;
-  table_assignment: string | null;
-  checked_in: boolean;
-  rsvps: { attending: string }[] | null;
-}
+type GuestEntry = SeatingGuest;
 
 type View = "all" | "left" | "right" | "vip";
 
-const seatsFor = (g: GuestEntry) => Math.max(1, g.party_size);
+const seatsFor = (g: GuestEntry) => g.seats;
 const passLink = (name: string) => `/pass?name=${encodeURIComponent(name)}`;
 
 // Read-only master view of the hall: the same floor plan as the Seating tab, with guests overlaid.
 const TableLayout = () => {
   const [config, setConfig] = useState<HallConfig>(DEFAULT_HALL_CONFIG);
-  const [guests, setGuests] = useState<GuestEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [layoutLoading, setLayoutLoading] = useState(true);
+  // Shared with Seating: declined guests drop out and RSVP changes show up live.
+  const { guests, loading: guestsLoading, refresh: fetchGuests } = useSeatingGuests();
+  const loading = layoutLoading || guestsLoading;
   const [view, setView] = useState<View>("all");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -44,31 +39,13 @@ const TableLayout = () => {
   const { toast } = useToast();
   const theme = useMemo(() => readFloorPlanTheme(), []);
 
-  const fetchGuests = useCallback(async () => {
-    const { data } = await (supabase.from("guests" as any) as any)
-      .select("id, full_name, party_size, side, table_assignment, checked_in, rsvps(attending)")
-      .order("full_name");
-    if (data) setGuests((data as GuestEntry[]).filter(g => g.rsvps?.[0]?.attending !== "no"));
-  }, []);
-
   useEffect(() => {
     (async () => {
-      const [{ data }] = await Promise.all([
-        supabase.from("hall_layout").select("config").eq("id", "main").maybeSingle(),
-        fetchGuests(),
-      ]);
+      const { data } = await supabase.from("hall_layout").select("config").eq("id", "main").maybeSingle();
       if (data?.config) setConfig(normaliseConfig(data.config));
-      setLoading(false);
+      setLayoutLoading(false);
     })();
-  }, [fetchGuests]);
-
-  useEffect(() => {
-    const channel = supabase
-      .channel("guests-table-layout")
-      .on("postgres_changes" as any, { event: "*", schema: "public", table: "guests" }, () => fetchGuests())
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [fetchGuests]);
+  }, []);
 
   const slots = useMemo(() => buildSlots(config), [config]);
 
@@ -388,7 +365,7 @@ const TableLayout = () => {
                               <span className="w-10 text-xs text-muted-foreground tabular-nums">#{seat}</span>
                               <span className="flex-1 truncate">
                                 {guest.full_name}
-                                {guest.party_size > 1 && <span className="text-muted-foreground"> (+{guest.party_size - 1})</span>}
+                                {guest.seats > 1 && <span className="text-muted-foreground"> (+{guest.seats - 1})</span>}
                               </span>
                               {guest.checked_in && <span className="text-[10px] text-green-400">In</span>}
                             </button>
@@ -410,7 +387,7 @@ const TableLayout = () => {
                 </div>
                 <p className="font-serif text-lg mt-2 leading-tight">{passGuest.guest.full_name}</p>
                 <p className="text-xs" style={{ color: theme.colors.muted }}>
-                  {passGuest.guest.party_size > 1 ? `Party of ${passGuest.guest.party_size}` : "Admits one"}
+                  {passGuest.guest.seats > 1 ? `Party of ${passGuest.guest.seats}` : "Admits one"}
                 </p>
                 <div className="grid grid-cols-3 text-center mt-4 rounded-lg py-2" style={{ border: `1px solid ${theme.colors.rule}` }}>
                   {[

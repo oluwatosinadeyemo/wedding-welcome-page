@@ -30,7 +30,6 @@ import {
   Loader2,
   LogIn,
   Trash2,
-  Image as ImageIcon,
   QrCode,
   UserCheck,
   KeyRound,
@@ -54,8 +53,8 @@ import type { User } from "@supabase/supabase-js";
 import JSZip from "jszip";
 import SeatingChart from "@/components/wedding/SeatingChart";
 import TableLayout from "@/components/wedding/TableLayout";
-import AgbadaTracker from "@/components/wedding/AgbadaTracker";
-import CapTracker from "@/components/wedding/CapTracker";
+import { firstRsvp } from "@/hooks/use-seating-guests";
+import OrderTracker from "@/components/wedding/OrderTracker";
 import HotelReservations from "@/components/wedding/HotelReservations";
 
 const DEFAULT_ADMIN_EMAILS = ["oluwatosinadeyemo50@gmail.com", "alu_christopher@yahoo.com"];
@@ -182,38 +181,41 @@ const DashboardPage = () => {
   }, []);
 
   const fetchData = useCallback(async () => {
-    const { data: rsvpData } = await (supabase.from("rsvps" as any) as any)
-      .select(
-        `id, guest_id, attending, number_of_guests, message, submitted_at,
-         guest:guests!inner(id, full_name, invite_code, party_size, side, checked_in, checked_in_at)`
-      )
-      .order("submitted_at", { ascending: false });
-
-    if (rsvpData) {
-      setRsvps(rsvpData.map((r: any) => ({ ...r, guest: r.guest })));
-    }
-
-    const { count: guestCount } = await (supabase.from("guests" as any) as any).select(
-      "*",
-      { count: "exact", head: true }
-    );
+    const [{ data: rsvpData }, { count: guestCount }, { count: inCount }, { data: photoData }] = await Promise.all([
+      (supabase.from("rsvps" as any) as any)
+        .select(
+          `id, guest_id, attending, number_of_guests, message, submitted_at,
+           guest:guests!inner(id, full_name, invite_code, party_size, side, checked_in, checked_in_at)`
+        )
+        .order("submitted_at", { ascending: false }),
+      (supabase.from("guests" as any) as any).select("*", { count: "exact", head: true }),
+      (supabase.from("guests" as any) as any).select("*", { count: "exact", head: true }).eq("checked_in", true),
+      supabase.from("wedding_photos").select("*").order("created_at", { ascending: false }),
+    ]);
+    if (rsvpData) setRsvps(rsvpData as RSVPEntry[]);
     setTotalGuests(guestCount || 0);
-
-    const { count: inCount } = await (supabase.from("guests" as any) as any)
-      .select("*", { count: "exact", head: true })
-      .eq("checked_in", true);
     setCheckedInCount(inCount || 0);
-
-    const { data: photoData } = await supabase
-      .from("wedding_photos")
-      .select("*")
-      .order("created_at", { ascending: false });
-
     if (photoData) setPhotos(photoData as unknown as PhotoEntry[]);
   }, []);
 
   useEffect(() => {
-    if (isAdmin) fetchData();
+    if (!isAdmin) return;
+    void fetchData();
+    // Keep RSVPs and the stats live when guests reply, are edited elsewhere or check in.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const queue = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void fetchData(), 400);
+    };
+    const channel = supabase
+      .channel("dashboard-rsvps")
+      .on("postgres_changes" as any, { event: "*", schema: "public", table: "rsvps" }, queue)
+      .on("postgres_changes" as any, { event: "*", schema: "public", table: "guests" }, queue)
+      .subscribe();
+    return () => {
+      clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
   }, [isAdmin, fetchData]);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -470,7 +472,7 @@ const DashboardPage = () => {
       };
 
       const totalGuests = guests?.length ?? 0;
-      const attending = (guests || []).filter((g: any) => g.rsvps?.[0]?.attending === "yes").length;
+      const attending = (guests || []).filter((g: any) => firstRsvp<any>(g.rsvps)?.attending === "yes").length;
       const checkedIn = (guests || []).filter((g: any) => g.checked_in).length;
       const now = new Date();
 
@@ -492,7 +494,7 @@ const DashboardPage = () => {
       ].map(field).join(",");
 
       const rows = (guests || []).map((g: any) => {
-        const rsvp = g.rsvps?.[0];
+        const rsvp = firstRsvp<any>(g.rsvps);
         const rsvpStatus =
           rsvp?.attending === "yes" ? "Attending" :
           rsvp?.attending === "no" ? "Declined" :
@@ -541,7 +543,7 @@ const DashboardPage = () => {
   const brideHeadcount = attending
     .filter((r) => (r.guest?.side || "").toLowerCase() === "bride")
     .reduce((sum, r) => sum + r.number_of_guests, 0);
-  const pending = totalGuests - rsvps.length;
+  const pending = Math.max(0, totalGuests - rsvps.length);
 
 
   if (isCheckingAuth) {
@@ -696,12 +698,12 @@ const DashboardPage = () => {
     <div className="min-h-screen bg-background">
       {/* Header */}
       <header className="border-b border-border/50 bg-card/50 backdrop-blur-xl sticky top-0 z-50">
-        <div className="container mx-auto px-4 py-4 flex items-center justify-between">
+        <div className="container mx-auto px-4 py-3 sm:py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="font-serif text-xl text-foreground">T &amp; P Dashboard</h1>
             <p className="text-muted-foreground text-xs">{user.email}</p>
           </div>
-          <div className="flex gap-2 flex-wrap justify-end">
+          <div className="flex gap-2 flex-wrap sm:justify-end">
             <Link to="/checkin">
               <Button
                 variant="outline"
@@ -782,7 +784,8 @@ const DashboardPage = () => {
 
         {/* Tabs */}
         <Tabs defaultValue="rsvps">
-          <TabsList className="bg-card/50 border border-border/50 mb-6">
+          {/* Scrolls sideways on phones instead of pushing the whole page wider. */}
+          <TabsList className="bg-card/50 border border-border/50 mb-6 w-full sm:w-auto justify-start overflow-x-auto overflow-y-hidden [&>button]:shrink-0">
             <TabsTrigger value="rsvps">RSVPs ({rsvps.length})</TabsTrigger>
             <TabsTrigger value="seating">
               <LayoutGrid className="w-3.5 h-3.5 mr-1.5" />
@@ -876,7 +879,7 @@ const DashboardPage = () => {
                           ) : (
                             <HelpCircle className="w-3 h-3" />
                           )}
-                          {rsvp.attending}
+                          {rsvp.attending === "yes" ? "Attending" : rsvp.attending === "no" ? "Declined" : "Maybe"}
                         </span>
                       </TableCell>
                       <TableCell className="hidden md:table-cell">
@@ -904,7 +907,7 @@ const DashboardPage = () => {
                         {rsvp.message || "-"}
                       </TableCell>
                       <TableCell className="hidden md:table-cell text-xs text-muted-foreground">
-                        {new Date(rsvp.submitted_at).toLocaleDateString()}
+                        {new Date(rsvp.submitted_at).toLocaleDateString("en-GB")}
                       </TableCell>
                       <TableCell>
                         <div className="flex gap-1">
@@ -957,12 +960,12 @@ const DashboardPage = () => {
 
           {/* Agbada Tab */}
           <TabsContent value="agbada">
-            <AgbadaTracker />
+            <OrderTracker key="agbada" table="agbada_orders" item="Agbada" icon={Shirt} />
           </TabsContent>
 
           {/* Cap Tab */}
           <TabsContent value="cap">
-            <CapTracker />
+            <OrderTracker key="cap" table="cap_orders" item="Cap" icon={Crown} />
           </TabsContent>
 
           {/* Hotel Tab */}
@@ -1204,9 +1207,7 @@ const DashboardPage = () => {
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="edit-num-guests">
-                  Extra Guests Bringing
-                </Label>
+                <Label htmlFor="edit-num-guests">Total Coming</Label>
                 <Input
                   id="edit-num-guests"
                   type="number"
@@ -1217,7 +1218,7 @@ const DashboardPage = () => {
                   required
                   className="bg-background/50 border-border/50 rounded-xl"
                 />
-                <p className="text-xs text-muted-foreground">Max: {editPartySize}</p>
+                <p className="text-xs text-muted-foreground">Including them. This sets their seats. Max {editPartySize}.</p>
               </div>
             </div>
             <div className="space-y-1.5">
