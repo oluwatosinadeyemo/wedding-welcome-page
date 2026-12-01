@@ -1,6 +1,6 @@
 import { jsPDF } from "jspdf";
 
-export interface TableListGuest { full_name: string; party_size: number }
+export interface TableListGuest { full_name: string; seats: number }
 
 // Builds a printable PDF: one page per table, logo header, bold table name, guest names.
 export function buildTableListsPdf(
@@ -34,10 +34,10 @@ export function buildTableListsPdf(
       doc.setFont("times", "normal");
       doc.setTextColor(16, 16, 24);
       doc.text(`${n + 1}.  ${g.full_name}`, 30, y);
-      if (g.party_size > 1) {
+      if (g.seats > 1) {
         doc.setFontSize(11);
         doc.setTextColor(110, 110, 125);
-        const extra = g.party_size - 1;
+        const extra = g.seats - 1;
         doc.text(`+${extra} guest${extra !== 1 ? "s" : ""}`, 180, y, { align: "right" });
         doc.setFontSize(16);
       }
@@ -46,7 +46,7 @@ export function buildTableListsPdf(
       doc.line(30, y + 3.5, 180, y + 3.5);
       y += 11;
     });
-    const seats = table.guests.reduce((s, g) => s + Math.max(1, g.party_size), 0);
+    const seats = table.guests.reduce((s, g) => s + Math.max(1, g.seats), 0);
     doc.setFontSize(11);
     doc.setTextColor(110, 110, 125);
     doc.text(`${table.guests.length} guest${table.guests.length !== 1 ? "s" : ""}  ·  ${seats} seats`, W / 2, 287, { align: "center" });

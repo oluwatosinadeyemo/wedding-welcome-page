@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -26,8 +28,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import type { LucideIcon } from "lucide-react";
 import {
-  Crown,
   Loader2,
   Plus,
   Pencil,
@@ -42,7 +44,7 @@ import {
   Scissors,
 } from "lucide-react";
 
-interface CapOrder {
+interface Order {
   id: string;
   full_name: string;
   phone: string | null;
@@ -90,8 +92,19 @@ const fmtAmount = (amount: number | null) =>
         maximumFractionDigits: 0,
       }).format(amount);
 
-const CapTracker = () => {
-  const [orders, setOrders] = useState<CapOrder[]>([]);
+interface OrderTrackerProps {
+  /** Supabase table holding the orders; agbada_orders and cap_orders share one shape. */
+  table: "agbada_orders" | "cap_orders";
+  /** What is being ordered, e.g. "Agbada" or "Cap". */
+  item: string;
+  icon: LucideIcon;
+}
+
+// Tracks made-to-order outfits: who ordered, tailor, payment and delivery.
+const OrderTracker = ({ table, item, icon: ItemIcon }: OrderTrackerProps) => {
+  const itemLower = item.toLowerCase();
+  const idPrefix = `${itemLower}-order`;
+  const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<
@@ -103,26 +116,26 @@ const CapTracker = () => {
   const [form, setForm] = useState<OrderForm>(emptyForm);
   const [isSaving, setIsSaving] = useState(false);
 
-  const [deleteTarget, setDeleteTarget] = useState<CapOrder | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Order | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const { toast } = useToast();
 
   const fetchOrders = useCallback(async () => {
     setLoading(true);
-    const { data, error } = await (supabase.from("cap_orders" as any) as any)
+    const { data, error } = await (supabase.from(table as any) as any)
       .select("*")
       .order("created_at", { ascending: false });
     if (error) {
       toast({
-        title: "Failed to load cap orders",
+        title: `Failed to load ${itemLower} orders`,
         description: error.message,
         variant: "destructive",
       });
     }
-    if (data) setOrders(data as CapOrder[]);
+    if (data) setOrders(data as Order[]);
     setLoading(false);
-  }, [toast]);
+  }, [table, itemLower, toast]);
 
   useEffect(() => {
     fetchOrders();
@@ -137,7 +150,7 @@ const CapTracker = () => {
     setDialogOpen(true);
   };
 
-  const openEdit = (order: CapOrder) => {
+  const openEdit = (order: Order) => {
     setEditingId(order.id);
     setForm({
       full_name: order.full_name,
@@ -172,23 +185,23 @@ const CapTracker = () => {
 
     try {
       if (editingId) {
-        const { data, error } = await (supabase.from("cap_orders" as any) as any)
+        const { data, error } = await (supabase.from(table as any) as any)
           .update(payload)
           .eq("id", editingId)
           .select()
           .single();
         if (error) throw error;
         setOrders((prev) =>
-          prev.map((o) => (o.id === editingId ? (data as CapOrder) : o))
+          prev.map((o) => (o.id === editingId ? (data as Order) : o))
         );
         toast({ title: "Order updated" });
       } else {
-        const { data, error } = await (supabase.from("cap_orders" as any) as any)
+        const { data, error } = await (supabase.from(table as any) as any)
           .insert(payload)
           .select()
           .single();
         if (error) throw error;
-        setOrders((prev) => [data as CapOrder, ...prev]);
+        setOrders((prev) => [data as Order, ...prev]);
         toast({ title: "Order added" });
       }
       setDialogOpen(false);
@@ -205,14 +218,14 @@ const CapTracker = () => {
 
   // Optimistic toggle for the quick paid / delivered checkmarks
   const toggleField = async (
-    order: CapOrder,
+    order: Order,
     field: "paid" | "delivered"
   ) => {
     const next = !order[field];
     setOrders((prev) =>
       prev.map((o) => (o.id === order.id ? { ...o, [field]: next } : o))
     );
-    const { error } = await (supabase.from("cap_orders" as any) as any)
+    const { error } = await (supabase.from(table as any) as any)
       .update({ [field]: next })
       .eq("id", order.id);
     if (error) {
@@ -232,7 +245,7 @@ const CapTracker = () => {
     if (!deleteTarget) return;
     setIsDeleting(true);
     try {
-      const { error } = await (supabase.from("cap_orders" as any) as any)
+      const { error } = await (supabase.from(table as any) as any)
         .delete()
         .eq("id", deleteTarget.id);
       if (error) throw error;
@@ -312,7 +325,7 @@ const CapTracker = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `cap-orders-${new Date().toISOString().split("T")[0]}.csv`;
+    a.download = `${itemLower}-orders-${new Date().toISOString().split("T")[0]}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -326,7 +339,7 @@ const CapTracker = () => {
   ];
 
   const statCards = [
-    { label: "Total Orders", value: stats.total, icon: Crown, color: "text-primary" },
+    { label: "Total Orders", value: stats.total, icon: ItemIcon, color: "text-primary" },
     { label: "Paid", value: `${stats.paid} / ${stats.total}`, icon: Wallet, color: "text-green-500" },
     { label: "Delivered", value: `${stats.delivered} / ${stats.total}`, icon: Truck, color: "text-blue-500" },
     { label: "Our Tailor", value: stats.ourTailor, icon: Scissors, color: "text-purple-400" },
@@ -442,6 +455,11 @@ const CapTracker = () => {
                         Measurements: {order.measurements}
                       </p>
                     )}
+                    {order.delivery_address && (
+                      <p className="lg:hidden text-xs text-muted-foreground mt-0.5 max-w-[220px] whitespace-normal break-words">
+                        Deliver to: {order.delivery_address}
+                      </p>
+                    )}
                     {order.notes && (
                       <p className="text-xs text-muted-foreground/70 mt-0.5 italic max-w-[220px] whitespace-normal break-words">
                         {order.notes}
@@ -449,6 +467,7 @@ const CapTracker = () => {
                     )}
                   </div>
                 </TableCell>
+
                 <TableCell className="hidden lg:table-cell max-w-[220px] whitespace-normal break-words text-sm text-muted-foreground">
                   {order.delivery_address || "-"}
                 </TableCell>
@@ -526,7 +545,7 @@ const CapTracker = () => {
               <TableRow>
                 <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
                   {orders.length === 0
-                    ? "No cap orders yet. Click \"Add Order\" to start tracking."
+                    ? `No ${itemLower} orders yet. Click "Add Order" to start tracking.`
                     : "No orders match your search or filter."}
                 </TableCell>
               </TableRow>
@@ -539,13 +558,13 @@ const CapTracker = () => {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editingId ? "Edit Cap Order" : "Add Cap Order"}</DialogTitle>
+            <DialogTitle>{editingId ? `Edit ${item} Order` : `Add ${item} Order`}</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleSave} className="space-y-4 pt-2">
             <div className="space-y-1.5">
-              <Label htmlFor="agbada-name">Full Name</Label>
+              <Label htmlFor={`${idPrefix}-name`}>Full Name</Label>
               <Input
-                id="agbada-name"
+                id={`${idPrefix}-name`}
                 value={form.full_name}
                 onChange={(e) => updateForm("full_name", e.target.value)}
                 required
@@ -554,9 +573,9 @@ const CapTracker = () => {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="agbada-phone">Phone</Label>
+                <Label htmlFor={`${idPrefix}-phone`}>Phone</Label>
                 <Input
-                  id="agbada-phone"
+                  id={`${idPrefix}-phone`}
                   value={form.phone}
                   onChange={(e) => updateForm("phone", e.target.value)}
                   placeholder="Optional"
@@ -564,13 +583,13 @@ const CapTracker = () => {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="agbada-tailor">Tailor</Label>
+                <Label htmlFor={`${idPrefix}-tailor`}>Tailor</Label>
                 <Select
                   value={form.tailor}
                   onValueChange={(v) => updateForm("tailor", v as "ours" | "theirs")}
                 >
                   <SelectTrigger
-                    id="agbada-tailor"
+                    id={`${idPrefix}-tailor`}
                     className="bg-background/50 border-border/50 rounded-xl"
                   >
                     <SelectValue />
@@ -583,20 +602,25 @@ const CapTracker = () => {
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="agbada-address">Delivery Address</Label>
-              <Input
-                id="agbada-address"
+              <Label htmlFor={`${idPrefix}-address`}>Delivery Address</Label>
+              <Textarea
+                id={`${idPrefix}-address`}
+                rows={3}
                 value={form.delivery_address}
                 onChange={(e) => updateForm("delivery_address", e.target.value)}
-                placeholder="Where the agbada should be delivered"
-                className="bg-background/50 border-border/50 rounded-xl"
+                placeholder="Street, city, state and any landmark for delivery"
+                className="bg-background/50 border-border/50 rounded-xl resize-y"
               />
+              <p className="text-xs text-muted-foreground">
+                Full address including city, state and a landmark helps the courier.
+              </p>
             </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="agbada-measurements">Measurements / Size</Label>
+                <Label htmlFor={`${idPrefix}-measurements`}>Measurements / Size</Label>
                 <Input
-                  id="agbada-measurements"
+                  id={`${idPrefix}-measurements`}
                   value={form.measurements}
                   onChange={(e) => updateForm("measurements", e.target.value)}
                   placeholder="e.g. XL, or chest 42..."
@@ -604,9 +628,9 @@ const CapTracker = () => {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="agbada-amount">Amount (₦)</Label>
+                <Label htmlFor={`${idPrefix}-amount`}>Amount (₦)</Label>
                 <Input
-                  id="agbada-amount"
+                  id={`${idPrefix}-amount`}
                   type="number"
                   min={0}
                   step="0.01"
@@ -638,9 +662,9 @@ const CapTracker = () => {
               </label>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="agbada-notes">Notes</Label>
+              <Label htmlFor={`${idPrefix}-notes`}>Notes</Label>
               <Input
-                id="agbada-notes"
+                id={`${idPrefix}-notes`}
                 value={form.notes}
                 onChange={(e) => updateForm("notes", e.target.value)}
                 placeholder="Anything else worth tracking"
@@ -685,7 +709,7 @@ const CapTracker = () => {
             <span className="font-medium text-foreground">
               {deleteTarget?.full_name}
             </span>
-            's agbada order? This cannot be undone.
+            's {itemLower} order? This cannot be undone.
           </p>
           <DialogFooter className="pt-4">
             <Button
@@ -705,4 +729,4 @@ const CapTracker = () => {
   );
 };
 
-export default CapTracker;
+export default OrderTracker;

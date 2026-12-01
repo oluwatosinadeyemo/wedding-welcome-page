@@ -15,6 +15,13 @@
       "when": 1795598453384,
       "tag": "0001_hall_layout_and_guest_seating",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796152662157,
+      "tag": "0002_tablemates_use_rsvp_count",
+      "breakpoints": true
     }
   ]
 }

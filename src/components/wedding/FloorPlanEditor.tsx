@@ -5,11 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import type { SeatingGuest } from "@/hooks/use-seating-guests";
 import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, normaliseConfig, Slot } from "@/lib/hall-layout";
 import FloorPlanSvg, { readFloorPlanTheme } from "./FloorPlanSvg";
 import DownloadPlanButton from "./DownloadPlanButton";
 
-interface Guest { id: string; full_name: string; party_size: number }
+type Guest = Pick<SeatingGuest, "id" | "full_name" | "seats">;
 interface Props {
   tableMap: Map<string, Guest[]>;
   allTableNames: string[];
@@ -37,7 +38,7 @@ export default function FloorPlanEditor({ tableMap, allTableNames, onGuestsChang
   const slots = useMemo(() => buildSlots(config), [config]);
   const occupancy = useMemo(() => {
     const o: Record<string, number> = {};
-    tableMap.forEach((gs, name) => { o[name.trim().toLowerCase()] = gs.reduce((s, g) => s + Math.max(1, g.party_size), 0); });
+    tableMap.forEach((gs, name) => { o[name.trim().toLowerCase()] = gs.reduce((s, g) => s + g.seats, 0); });
     return o;
   }, [tableMap]);
   const placed = new Set(slots.map(s => s.label.trim().toLowerCase()));
@@ -132,10 +133,10 @@ export default function FloorPlanEditor({ tableMap, allTableNames, onGuestsChang
               </div>
             )}
             <div>
-              <p className="text-xs font-semibold text-foreground mb-1">Seated here ({guestsAt.reduce((s, g) => s + Math.max(1, g.party_size), 0)}/{editing?.seats})</p>
+              <p className="text-xs font-semibold text-foreground mb-1">Seated here ({guestsAt.reduce((s, g) => s + g.seats, 0)}/{editing?.seats})</p>
               {guestsAt.length === 0 ? <p className="text-xs text-muted-foreground italic">Nobody yet — assign guests to “{editing?.label}” in the List view.</p> : (
                 <ul className="text-sm text-muted-foreground max-h-40 overflow-y-auto">
-                  {guestsAt.map(g => <li key={g.id}>{g.full_name}{g.party_size > 1 ? ` (+${g.party_size - 1})` : ""}</li>)}
+                  {guestsAt.map(g => <li key={g.id}>{g.full_name}{g.seats > 1 ? ` (+${g.seats - 1})` : ""}</li>)}
                 </ul>
               )}
             </div>
