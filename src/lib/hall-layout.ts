@@ -110,6 +110,13 @@ export function buildSlots(config: HallConfig): Slot[] {
   return slots;
 }
 
+// The number in a table's name ("Table 7" → 7). Tables keep their name when moved,
+// so this, not the spot's original number, is the table number guests see.
+export const tableNumber = (slot: Pick<Slot, "label">): number | null => {
+  const m = /^table\s+(\d+)$/i.exec(slot.label.trim());
+  return m ? Number(m[1]) : null;
+};
+
 export const findSlot = (slots: Slot[], tableName: string | null | undefined) =>
   tableName ? slots.find(s => s.label.trim().toLowerCase() === tableName.trim().toLowerCase()) ?? null : null;
 
@@ -129,4 +136,23 @@ export function planRightWingRenumber(existingNames: string[], slots: Slot[]) {
   const names = Array.from(new Set(existingNames.map(n => n.trim()).filter(Boolean))).sort(compareTableNames);
   const moves = names.slice(0, right.length).map((from, i) => ({ from, to: `Table ${right[i].number}` }));
   return { moves, overflow: names.slice(right.length) };
+}
+
+// Where a table sits, in words: "Right Wing, row 4". Rows count down from the
+// dance floor through both halves of a wing; VIP tables sit beside the walkway.
+export function slotPosition(slot: Slot, config: HallConfig): string {
+  const wing = WING_LABEL[slot.side];
+  if (slot.kind === "vip") return `${wing}, beside the walkway`;
+  const [, half, row] = /^(?:left|right)-(top|bottom)-(\d+)-\d+$/.exec(slot.id) ?? [];
+  const n = Number(row) + 1 + (half === "bottom" ? config.rowsPerBlock : 0);
+  return Number.isFinite(n) ? `${wing}, row ${n}` : wing;
+}
+
+// Moves a table (its name tag, and so its guests) to another spot on the plan.
+// The table already there takes the moved table's old spot; both keep their names.
+export function moveTableLabels(config: HallConfig, slots: Slot[], fromId: string, toId: string) {
+  const from = slots.find(s => s.id === fromId);
+  const to = slots.find(s => s.id === toId);
+  if (!from || !to || from.id === to.id) return config.labels;
+  return { ...config.labels, [to.id]: from.label, [from.id]: to.label };
 }

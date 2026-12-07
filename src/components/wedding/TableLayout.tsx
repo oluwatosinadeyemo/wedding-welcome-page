@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, Search, PanelRightClose, PanelRightOpen, Ticket, ExternalLink, Users, ArrowRight, Pencil, ArrowLeftRight } from "lucide-react";
+import { Loader2, Search, PanelRightClose, PanelRightOpen, Ticket, ExternalLink, Users, ArrowRight, Pencil, ArrowLeftRight, Move } from "lucide-react";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
-import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, normaliseConfig, planRightWingRenumber, Slot, WING_LABEL } from "@/lib/hall-layout";
+import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, moveTableLabels, normaliseConfig, tableNumber, planRightWingRenumber, Slot, slotPosition, WING_LABEL } from "@/lib/hall-layout";
 import FloorPlanSvg, { readFloorPlanTheme } from "./FloorPlanSvg";
 import DownloadPlanButton from "./DownloadPlanButton";
 import { useSeatingGuests, type SeatingGuest } from "@/hooks/use-seating-guests";
@@ -36,6 +36,9 @@ const TableLayout = () => {
   const [nameInput, setNameInput] = useState("");
   const [swapWithId, setSwapWithId] = useState("");
   const [saving, setSaving] = useState(false);
+  // Table being moved: the next tap on the plan picks its new spot.
+  const [moving, setMoving] = useState<Slot | null>(null);
+  const planRef = useRef<HTMLDivElement>(null);
   const { toast } = useToast();
   const theme = useMemo(() => readFloorPlanTheme(), []);
 
@@ -78,9 +81,12 @@ const TableLayout = () => {
   const placed = new Set(slots.map(s => s.label.trim().toLowerCase()));
   const unplaced = Array.from(new Set(guests.map(g => g.table_assignment?.trim()).filter((n): n is string => !!n && !placed.has(n.toLowerCase()))));
 
+  // "1–24" while a wing's numbers run unbroken; after tables move between wings, a count instead.
   const wingRange = (side: "left" | "right") => {
-    const nums = rounds.filter(s => s.side === side).map(s => s.number);
-    return nums.length ? `${Math.min(...nums)}–${Math.max(...nums)}` : "";
+    const wing = rounds.filter(s => s.side === side);
+    const nums = wing.map(tableNumber).filter((n): n is number => n !== null).sort((a, b) => a - b);
+    const unbroken = nums.length === wing.length && nums.length > 0 && nums[nums.length - 1] - nums[0] === nums.length - 1;
+    return unbroken ? `${nums[0]}–${nums[nums.length - 1]}` : `${wing.length} tables`;
   };
 
   // Tables that match the current view and search; everything else is dimmed on the plan.
@@ -91,12 +97,23 @@ const TableLayout = () => {
       if (view === "right" && s.side !== "right") return false;
       if (view === "vip" && s.kind !== "vip") return false;
       if (!q) return true;
-      if (/^\d+$/.test(q)) return s.kind === "round" && s.number === Number(q);
+      if (/^\d+$/.test(q)) return tableNumber(s) === Number(q);
       return s.label.toLowerCase().includes(q) || guestsAt(s).some(g => g.full_name.toLowerCase().includes(q));
     }).map(s => s.id));
   }, [slots, view, query, guestsAt]);
 
-  const dimmedIds = useMemo(() => new Set(slots.filter(s => !visibleIds.has(s.id)).map(s => s.id)), [slots, visibleIds]);
+  // While moving, only spots the table can go to stay bright (round tables trade with round, VIP with VIP).
+  const dimmedIds = useMemo(
+    () => new Set(slots.filter(s => (moving ? s.kind !== moving.kind : !visibleIds.has(s.id))).map(s => s.id)),
+    [slots, visibleIds, moving]
+  );
+
+  useEffect(() => {
+    if (!moving) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMoving(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [moving]);
 
   // Jump to the first match when searching so the inspector follows the search.
   useEffect(() => {
@@ -209,6 +226,34 @@ const TableLayout = () => {
     await fetchGuests();
   };
 
+  const startMove = () => {
+    if (!selected) return;
+    setMoving(selected);
+    planRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  // Puts the table being moved at the tapped spot; the table there takes its old spot.
+  const placeTable = async (dest: Slot) => {
+    const from = moving;
+    if (!from) return;
+    if (dest.id === from.id) { setMoving(null); return; }
+    if (dest.kind !== from.kind) {
+      toast({ title: from.kind === "vip" ? "A VIP table can only trade places with the other VIP table" : "Pick a round table's spot", variant: "destructive" });
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveLayout(normaliseConfig({ ...config, labels: moveTableLabels(config, slots, from.id, dest.id) }));
+      toast({ title: `${from.label} moved to ${slotPosition(dest, config)}`, description: `${dest.label} now sits where ${from.label} was.` });
+      setSelectedId(dest.id);
+      setSelectedGuestId(null);
+      setMoving(null);
+    } catch (err: any) {
+      toast({ title: "Could not move the table", description: err.message, variant: "destructive" });
+    }
+    setSaving(false);
+  };
+
   if (loading) return <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>;
 
   const views: { id: View; label: string }[] = [
@@ -297,7 +342,18 @@ const TableLayout = () => {
 
       <div className={`grid gap-6 ${showInspector ? "lg:grid-cols-[1fr_320px]" : ""}`}>
         <div className="space-y-3">
-          <div className={`rounded-xl overflow-hidden border border-border/50 w-full ${showInspector ? "" : "max-w-4xl mx-auto"}`}>
+          {moving && (
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-primary/40 bg-primary/10 px-4 py-3 text-sm">
+              <Move className="w-4 h-4 text-primary flex-shrink-0" />
+              <span className="flex-1 min-w-[200px] text-foreground">
+                Tap the spot where <strong>{moving.label}</strong> should go. The table there will take its current spot ({slotPosition(moving, config)}).
+              </span>
+              {saving ? <Loader2 className="w-4 h-4 animate-spin text-primary" /> : (
+                <Button variant="outline" size="sm" className="border-border/50 h-8" onClick={() => setMoving(null)}>Cancel</Button>
+              )}
+            </div>
+          )}
+          <div ref={planRef} className={`scroll-mt-24 rounded-xl overflow-hidden border w-full ${moving ? "border-primary/50" : "border-border/50"} ${showInspector ? "" : "max-w-4xl mx-auto"}`}>
             <div className="[&>svg]:w-full [&>svg]:h-auto">
               <FloorPlanSvg
                 config={config}
@@ -306,9 +362,12 @@ const TableLayout = () => {
                 serif={theme.serif}
                 sans={theme.sans}
                 occupancy={occupancy}
-                highlightId={selectedId}
+                highlightId={moving ? moving.id : selectedId}
                 dimmedIds={dimmedIds}
-                onSelect={s => { setSelectedId(s.id); setSelectedGuestId(null); setShowInspector(true); }}
+                onSelect={s => {
+                  if (moving) { if (!saving) void placeTable(s); return; }
+                  setSelectedId(s.id); setSelectedGuestId(null); setShowInspector(true);
+                }}
               />
             </div>
           </div>
@@ -332,7 +391,7 @@ const TableLayout = () => {
                     <div>
                       <h3 className="text-xl font-serif text-foreground">{selected.label}</h3>
                       <p className="text-xs text-muted-foreground">
-                        {selected.kind === "vip" ? "VIP long table" : "Round table"} · {wingName(selected)}
+                        {selected.kind === "vip" ? "VIP long table" : "Round table"} · {slotPosition(selected, config)}
                       </p>
                     </div>
                     <span className={`text-xs px-2 py-0.5 rounded-full whitespace-nowrap ${
@@ -341,12 +400,15 @@ const TableLayout = () => {
                       {seatedCount}/{selected.seats} seated
                     </span>
                   </div>
-                  <div className="flex gap-2 mt-3">
+                  <div className="flex flex-wrap gap-2 mt-3">
                     <Button variant="outline" size="sm" className="border-border/50 h-8" onClick={() => { setNameInput(selected.label); setEditMode("rename"); }}>
                       <Pencil className="w-3.5 h-3.5 mr-1" />Rename
                     </Button>
                     <Button variant="outline" size="sm" className="border-border/50 h-8" onClick={() => { setSwapWithId(""); setEditMode("swap"); }}>
-                      <ArrowLeftRight className="w-3.5 h-3.5 mr-1" />Swap Table
+                      <ArrowLeftRight className="w-3.5 h-3.5 mr-1" />Swap Guests
+                    </Button>
+                    <Button variant="outline" size="sm" className={`h-8 ${moving?.id === selected.id ? "border-primary/50 text-primary" : "border-border/50"}`} onClick={startMove}>
+                      <Move className="w-3.5 h-3.5 mr-1" />Move Table
                     </Button>
                   </div>
                   <div className="mt-4">
@@ -392,7 +454,7 @@ const TableLayout = () => {
                 <div className="grid grid-cols-3 text-center mt-4 rounded-lg py-2" style={{ border: `1px solid ${theme.colors.rule}` }}>
                   {[
                     { k: "Wing", v: wingName(selected), c: selected.side === "left" ? theme.colors.red : theme.colors.green },
-                    { k: "Table", v: selected.kind === "vip" ? selected.label : String(selected.number).padStart(2, "0") },
+                    { k: "Table", v: tableNumber(selected) !== null ? String(tableNumber(selected)).padStart(2, "0") : selected.label },
                     { k: "Seat", v: `#${passGuest.seat}` },
                   ].map(x => (
                     <div key={x.k}>
@@ -422,8 +484,8 @@ const TableLayout = () => {
                   { c: theme.colors.table, t: `Tables 1–${rounds.length}: ${config.seatsPerTable} chairs each (${roundSeats} seats)` },
                   { c: theme.colors.vip, t: `VIP long tables beside the walkway: ${config.vipSeats} chairs each (${vipSeats} seats)` },
                   { c: theme.colors.ink, t: "Filled chair: seat taken" },
-                  { c: theme.colors.red, t: `Red arrow: ${WING_LABEL.left}, tables ${wingRange("left")}` },
-                  { c: theme.colors.green, t: `Green arrow: ${WING_LABEL.right}, tables ${wingRange("right")}` },
+                  { c: theme.colors.red, t: `Red arrow: ${WING_LABEL.left}, ${wingRange("left").includes("tables") ? wingRange("left") : `tables ${wingRange("left")}`}` },
+                  { c: theme.colors.green, t: `Green arrow: ${WING_LABEL.right}, ${wingRange("right").includes("tables") ? wingRange("right") : `tables ${wingRange("right")}`}` },
                 ].map(x => (
                   <li key={x.t} className="flex items-start gap-2">
                     <span className="w-3 h-3 rounded-sm mt-0.5 flex-shrink-0" style={{ background: x.c }} />
@@ -442,7 +504,7 @@ const TableLayout = () => {
       <Dialog open={!!editMode && !!selected} onOpenChange={o => !o && setEditMode(null)}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle className="font-serif">{editMode === "rename" ? `Rename ${selected?.label}` : `Swap ${selected?.label}`}</DialogTitle>
+            <DialogTitle className="font-serif">{editMode === "rename" ? `Rename ${selected?.label}` : `Swap guests at ${selected?.label}`}</DialogTitle>
           </DialogHeader>
           {editMode === "rename" ? (
             <div className="space-y-2">
