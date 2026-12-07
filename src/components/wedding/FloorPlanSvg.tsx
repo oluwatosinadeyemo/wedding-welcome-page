@@ -1,4 +1,4 @@
-import { Chair, HallConfig, Slot, VIEW_H, VIEW_W, WALKWAY, WING_LABEL } from "@/lib/hall-layout";
+import { Chair, HallConfig, Slot, tableNumber, VIEW_H, VIEW_W, WALKWAY, WING_LABEL } from "@/lib/hall-layout";
 
 export interface FloorPlanColors {
   bg: string; ink: string; muted: string; rule: string;
@@ -57,7 +57,7 @@ export default function FloorPlanSvg({ slots, colors, serif, sans, highlightId, 
             </g>
           );
         };
-        const numbered = /^table\s+(\d+)$/i.exec(s.label.trim());
+        const num = tableNumber(s);
         const short = s.label.length > 9 ? s.label.slice(0, 8) + "…" : s.label;
         return (
           <g key={s.id} opacity={dimmedIds?.has(s.id) ? 0.2 : 1} onClick={onSelect ? () => onSelect(s) : undefined} style={onSelect ? { cursor: "pointer" } : undefined}>
@@ -71,10 +71,10 @@ export default function FloorPlanSvg({ slots, colors, serif, sans, highlightId, 
             ) : (
               <rect x={s.x - s.w / 2} y={s.y - s.h / 2} width={s.w} height={s.h} rx={6} fill={fill} stroke={active ? colors.ink : colors.rule} strokeWidth={active ? 4 : 1.5} />
             )}
-            {s.kind === "round" && numbered ? (
+            {s.kind === "round" && num !== null ? (
               <>
                 <text x={s.x} y={s.y - s.r * 0.22} textAnchor="middle" fontFamily={sans} fontWeight={600} fontSize={Math.max(6, s.r * 0.26)} letterSpacing={0.5} fill={colors.muted}>TABLE</text>
-                <text x={s.x} y={s.y + s.r * 0.42} textAnchor="middle" fontFamily={serif} fontWeight={700} fontSize={s.r * 0.72} fill={colors.ink}>{numbered[1]}</text>
+                <text x={s.x} y={s.y + s.r * 0.42} textAnchor="middle" fontFamily={serif} fontWeight={700} fontSize={s.r * 0.72} fill={colors.ink}>{num}</text>
               </>
             ) : s.kind === "round" ? (
               <text x={s.x} y={s.y + s.r * 0.16} textAnchor="middle" fontFamily={sans} fontWeight={600} fontSize={Math.max(10, s.r * (short.length > 4 ? 0.34 : 0.5))} fill={colors.ink}>{short}</text>

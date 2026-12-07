@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildSlots, DEFAULT_HALL_CONFIG, findSlot, planRightWingRenumber } from "./hall-layout";
+import { buildSlots, DEFAULT_HALL_CONFIG, findSlot, moveTableLabels, normaliseConfig, planRightWingRenumber, slotPosition } from "./hall-layout";
 
 describe("hall layout", () => {
   const slots = buildSlots(DEFAULT_HALL_CONFIG);
@@ -36,5 +36,18 @@ describe("hall layout", () => {
       { from: "Family", to: "Table 3" },
     ]);
     expect(overflow).toEqual([]);
+  });
+  it("describes a table's position by wing and row", () => {
+    expect(slotPosition(findSlot(slots, "Table 1")!, DEFAULT_HALL_CONFIG)).toBe("Right Wing, row 1");
+    expect(slotPosition(findSlot(slots, "Table 10")!, DEFAULT_HALL_CONFIG)).toBe("Right Wing, row 4");
+    expect(slotPosition(findSlot(slots, "Table 13")!, DEFAULT_HALL_CONFIG)).toBe("Right Wing, row 5");
+    expect(slotPosition(findSlot(slots, "VIP 1")!, DEFAULT_HALL_CONFIG)).toBe("Left Wing, beside the walkway");
+  });
+  it("moves a table to another spot, trading places with the table there", () => {
+    const labels = moveTableLabels(DEFAULT_HALL_CONFIG, slots, findSlot(slots, "Table 1")!.id, findSlot(slots, "Table 10")!.id);
+    const moved = buildSlots(normaliseConfig({ ...DEFAULT_HALL_CONFIG, labels }));
+    expect(slotPosition(findSlot(moved, "Table 1")!, DEFAULT_HALL_CONFIG)).toBe("Right Wing, row 4");
+    expect(slotPosition(findSlot(moved, "Table 10")!, DEFAULT_HALL_CONFIG)).toBe("Right Wing, row 1");
+    expect(moved.filter(s => s.label === "Table 1")).toHaveLength(1);
   });
 });
