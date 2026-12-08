@@ -13,7 +13,9 @@ import { useToast } from "@/hooks/use-toast";
 import {
   Users, MapPin, Loader2, X, Pencil, Check, Download, Search, LayoutGrid, Printer, Map as MapIcon, UserPlus, Crown,
 } from "lucide-react";
-import { buildSlots, compareTableNames, DEFAULT_HALL_CONFIG, normaliseConfig, type HallConfig } from "@/lib/hall-layout";
+import { buildSlots, compareTableNames, findSlot } from "@/lib/hall-layout";
+import { useHallLayout } from "@/hooks/use-hall-layout";
+import { canonicalTableName, renameTable, tableKey } from "@/lib/table-names";
 import { useSeatingGuests, type SeatingGuest } from "@/hooks/use-seating-guests";
 import { buildTableListsPdf } from "@/lib/table-lists-pdf";
 import { deliverFile } from "@/lib/download-file";
@@ -80,20 +82,15 @@ const SeatingChart = () => {
   const [bulkAssignInput, setBulkAssignInput] = useState("");
   const { toast } = useToast();
   const [printTables, setPrintTables] = useState<string[] | null>(null);
-  // VIP long tables always get a card, even before anyone is seated there.
-  // Chair counts and VIP names come from the floor plan, so every view agrees on capacity.
-  const [hall, setHall] = useState<HallConfig>(DEFAULT_HALL_CONFIG);
-  const vipTables = useMemo(() => buildSlots(hall).filter(s => s.kind === "vip").map(s => s.label), [hall]);
+  // Table names, chair counts and VIP tables come from the floor plan, shared live with
+  // Floor Plan and Table Layout, so a table named on the plan appears here and vice versa.
+  const { config: hall } = useHallLayout();
+  const slots = useMemo(() => buildSlots(hall), [hall]);
+  const [hideEmpty, setHideEmpty] = useState(false);
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [addSearch, setAddSearch] = useState("");
   const [addSelected, setAddSelected] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
-    (async () => {
-      const { data } = await supabase.from("hall_layout").select("config").eq("id", "main").maybeSingle();
-      if (data?.config) setHall(normaliseConfig(data.config));
-    })();
-  }, []);
 
   const logoDataUrl = useLogoDataUrl();
 
@@ -101,7 +98,7 @@ const SeatingChart = () => {
   useEffect(() => {
     if (!printTables) return;
     const blob = buildTableListsPdf(
-      printTables.map(name => ({ name, guests: tableMap.get(name) ?? [] })),
+      printTables.map(name => ({ name, guests: guestsAtTable(name) })),
       logoDataUrl
     );
     setPrintTables(null);
@@ -111,29 +108,40 @@ const SeatingChart = () => {
 
 
 
+  // Guests grouped under each table's name, matched like every other screen (ignoring
+  // capitals and stray spaces) and spelled as on the floor plan when the table is there.
+  const planNameByKey = useMemo(() => new Map(slots.map(s => [tableKey(s.label), s.label])), [slots]);
   const tableMap = useMemo(() => {
     const map = new Map<string, GuestEntry[]>();
+    const nameByKey = new Map(planNameByKey);
     for (const g of guests) {
-      if (g.table_assignment) {
-        if (!map.has(g.table_assignment)) map.set(g.table_assignment, []);
-        map.get(g.table_assignment)!.push(g);
-      }
+      const key = tableKey(g.table_assignment);
+      if (!key) continue;
+      if (!nameByKey.has(key)) nameByKey.set(key, g.table_assignment!.trim());
+      const name = nameByKey.get(key)!;
+      if (!map.has(name)) map.set(name, []);
+      map.get(name)!.push(g);
     }
     return map;
-  }, [guests]);
+  }, [guests, planNameByKey]);
+  const guestsAtTable = (name: string) => tableMap.get(name) ?? [];
+  const onPlan = (name: string) => planNameByKey.has(tableKey(name));
 
   const unassigned = useMemo(() => guests.filter((g) => !g.table_assignment), [guests]);
 
+  // Every table: all floor plan tables (empty ones too) plus any name only guests use.
   const allTableNames = useMemo(
-    () => Array.from(tableMap.keys()).sort(compareTableNames),
-    [tableMap]
+    () => Array.from(new Set([...slots.map(s => s.label), ...tableMap.keys()])).sort(compareTableNames),
+    [slots, tableMap]
   );
+  const occupiedTableNames = useMemo(() => allTableNames.filter(n => guestsAtTable(n).length > 0), [allTableNames, tableMap]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const totalSeats = (gs: GuestEntry[]) => gs.reduce((s, g) => s + g.seats, 0);
   const searchLower = globalSearch.toLowerCase();
-  const filteredTableNames = globalSearch
-    ? allTableNames.filter(name => name.toLowerCase().includes(searchLower) || tableMap.get(name)!.some(g => g.full_name.toLowerCase().includes(searchLower)))
-    : allTableNames;
+  const filteredTableNames = allTableNames.filter(name =>
+    (!hideEmpty || guestsAtTable(name).length > 0) &&
+    (!globalSearch || name.toLowerCase().includes(searchLower) || guestsAtTable(name).some(g => g.full_name.toLowerCase().includes(searchLower)))
+  );
   const getVisibleGuests = (gs: GuestEntry[]) =>
     globalSearch ? gs.filter((g) => g.full_name.toLowerCase().includes(searchLower)) : gs;
 
@@ -158,7 +166,9 @@ const SeatingChart = () => {
   const handleAssign = async (tableValue?: string | null) => {
     if (!selectedGuest) return;
     setIsSaving(true);
-    const newTable = tableValue !== undefined ? tableValue : assignInput.trim() || null;
+    // Typed names take the floor plan's spelling when they match a plan table.
+    const typed = tableValue !== undefined ? tableValue : assignInput.trim() || null;
+    const newTable = typed ? canonicalTableName(typed, hall) : null;
     try {
       const { error } = await (supabase.from("guests" as any) as any)
         .update({ table_assignment: newTable }).eq("id", selectedGuest.id);
@@ -180,15 +190,20 @@ const SeatingChart = () => {
     }
   };
 
+  // Renames the table everywhere: its guests and, if it's on the floor plan, its name tag.
   const handleRenameTable = async () => {
     const newName = renameInput.trim();
     if (!renamingTable || !newName || newName === renamingTable) { setRenamingTable(null); return; }
+    // Renaming onto another existing table would quietly merge two groups.
+    const other = allTableNames.find(n => n !== renamingTable && tableKey(n) === tableKey(newName));
+    if (other) {
+      toast({ title: `${other} already exists`, description: "Use Add guests to move people between tables.", variant: "destructive" });
+      return;
+    }
     try {
-      const { error } = await (supabase.from("guests" as any) as any)
-        .update({ table_assignment: newName }).eq("table_assignment", renamingTable);
-      if (error) throw error;
-      setGuests(prev => prev.map(g => g.table_assignment === renamingTable ? { ...g, table_assignment: newName } : g));
-      toast({ title: `Renamed to "${newName}"` });
+      await renameTable(hall, guests, renamingTable, newName);
+      setGuests(prev => prev.map(g => tableKey(g.table_assignment) === tableKey(renamingTable) ? { ...g, table_assignment: newName } : g));
+      toast({ title: `Renamed to "${newName}"`, description: onPlan(renamingTable) ? "Updated on the floor plan too." : undefined });
     } catch (err: any) {
       toast({ title: "Failed to rename", description: err.message, variant: "destructive" });
     }
@@ -204,7 +219,7 @@ const SeatingChart = () => {
   };
 
   const handleBulkAssign = async () => {
-    const tableName = bulkAssignInput.trim();
+    const tableName = canonicalTableName(bulkAssignInput, hall);
     if (!tableName) return;
     setIsSaving(true);
     try {
@@ -255,13 +270,11 @@ const SeatingChart = () => {
   const showUnassignedPool = unassigned.length > 0 && (!globalSearch || filteredUnassigned.length > 0);
   const noResults = globalSearch && filteredTableNames.length === 0 && filteredUnassigned.length === 0;
 
-  // VIP cards lead the list; empty ones stay visible so guests can be added to them.
-  const isVip = (name: string) => vipTables.some(v => v.toLowerCase() === name.trim().toLowerCase());
-  const capacityOf = (name: string) => (isVip(name) ? hall.vipSeats : hall.seatsPerTable);
-  const vipCards = vipTables.filter(v =>
-    !globalSearch || v.toLowerCase().includes(searchLower) || filteredTableNames.some(n => n.trim().toLowerCase() === v.toLowerCase())
-  ).map(v => allTableNames.find(n => n.trim().toLowerCase() === v.toLowerCase()) ?? v);
-  const listTableNames = [...vipCards, ...filteredTableNames.filter(n => !isVip(n))];
+  // Cards follow the same order as the plan's seating list; chairs come from the plan.
+  const slotOf = (name: string) => findSlot(slots, name);
+  const isVip = (name: string) => slotOf(name)?.kind === "vip";
+  const capacityOf = (name: string) => slotOf(name)?.seats ?? hall.seatsPerTable;
+  const listTableNames = filteredTableNames;
 
   const openAddGuests = (tableName: string) => {
     setAddingTo(tableName);
@@ -341,7 +354,7 @@ const SeatingChart = () => {
             <DropdownMenuItem onSelect={() => downloadSeatingList(guests, hall, logoDataUrl)}>All tables on one page</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => downloadSeatingList(guests, hall, logoDataUrl, "right")}>Right Wing only, one page</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => downloadSeatingList(guests, hall, logoDataUrl, "left")}>Left Wing only, one page</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setPrintTables(allTableNames)}>One page per table</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setPrintTables(occupiedTableNames)}>One page per table</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <button
@@ -373,6 +386,13 @@ const SeatingChart = () => {
             </button>
           )}
         </div>
+
+        {viewMode === "list" && (
+          <label className="flex items-center gap-2 text-xs text-muted-foreground whitespace-nowrap cursor-pointer">
+            <input type="checkbox" className="accent-primary" checked={hideEmpty} onChange={e => setHideEmpty(e.target.checked)} />
+            Hide empty tables
+          </label>
+        )}
 
         {/* View toggle */}
         <div className="flex items-center rounded-lg border border-border/50 overflow-hidden">
@@ -420,9 +440,9 @@ const SeatingChart = () => {
 
       {/* ── LIST VIEW ── */}
       {viewMode === "list" && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-start">
           {listTableNames.map((tableName) => {
-            const tableGuests = tableMap.get(tableName) ?? [];
+            const tableGuests = guestsAtTable(tableName);
             const vip = isVip(tableName);
             const visibleGuests = getVisibleGuests(tableGuests);
             const seats = totalSeats(tableGuests);
@@ -437,6 +457,11 @@ const SeatingChart = () => {
                     <div className="flex items-center gap-1.5 min-w-0">
                       {vip && <Crown className="w-3.5 h-3.5 text-primary flex-shrink-0" aria-label="VIP table" />}
                       <h3 className="font-serif text-base text-foreground truncate">{tableName}</h3>
+                      {!onPlan(tableName) && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-yellow-500/15 text-yellow-400 flex-shrink-0" title="Give a table on the floor plan this name (Table Layout › Rename) to place it">
+                          Not on floor plan
+                        </span>
+                      )}
                       <button
                         onClick={() => { setRenamingTable(tableName); setRenameInput(tableName); }}
                         className="text-muted-foreground/0 group-hover:text-muted-foreground/50 hover:!text-muted-foreground flex-shrink-0 transition-colors"
@@ -518,7 +543,7 @@ const SeatingChart = () => {
       )}
 
       {viewMode === "plan" && (
-        <FloorPlanEditor tableMap={tableMap} allTableNames={allTableNames} onGuestsChanged={fetchGuests} />
+        <FloorPlanEditor guests={guests} onGuestsChanged={fetchGuests} />
       )}
 
 
@@ -542,13 +567,18 @@ const SeatingChart = () => {
                 autoFocus
               />
               {allTableNames.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mt-3">
+                <div className="flex flex-wrap gap-1.5 mt-3 max-h-36 overflow-y-auto pr-1">
                   {allTableNames.map(t => (
                     <button key={t} onClick={() => setAssignInput(t)}
                       className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${assignInput === t ? "bg-primary/10 border-primary/40 text-primary" : "border-border/50 text-muted-foreground hover:border-primary/30"}`}
                     >{t}</button>
                   ))}
                 </div>
+              )}
+              {assignInput.trim() && !allTableNames.some(t => tableKey(t) === tableKey(assignInput)) && (
+                <p className="text-xs text-yellow-400 mt-2">
+                  “{assignInput.trim()}” isn't a table on the floor plan yet. It'll show as “Not on floor plan” until a plan table is given this name in Table Layout.
+                </p>
               )}
             </div>
           </div>
@@ -582,14 +612,19 @@ const SeatingChart = () => {
               autoFocus
             />
             {allTableNames.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {allTableNames.map(t => (
-                  <button key={t} onClick={() => setBulkAssignInput(t)}
-                    className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${bulkAssignInput === t ? "bg-primary/10 border-primary/40 text-primary" : "border-border/50 text-muted-foreground hover:border-primary/30"}`}
-                  >{t}</button>
-                ))}
-              </div>
-            )}
+                <div className="flex flex-wrap gap-1.5 mt-3 max-h-36 overflow-y-auto pr-1">
+                  {allTableNames.map(t => (
+                    <button key={t} onClick={() => setBulkAssignInput(t)}
+                      className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${bulkAssignInput === t ? "bg-primary/10 border-primary/40 text-primary" : "border-border/50 text-muted-foreground hover:border-primary/30"}`}
+                    >{t}</button>
+                  ))}
+                </div>
+              )}
+              {bulkAssignInput.trim() && !allTableNames.some(t => tableKey(t) === tableKey(bulkAssignInput)) && (
+                <p className="text-xs text-yellow-400 mt-2">
+                  “{bulkAssignInput.trim()}” isn't a table on the floor plan yet. It'll show as “Not on floor plan” until a plan table is given this name in Table Layout.
+                </p>
+              )}
           </div>
           <DialogFooter className="gap-2 pt-2">
             <Button variant="outline" size="sm" onClick={() => setBulkAssignOpen(false)} className="border-border/50">Cancel</Button>
@@ -616,7 +651,7 @@ const SeatingChart = () => {
             />
             {addingTo && (
               <p className="text-xs text-muted-foreground">
-                {totalSeats(tableMap.get(addingTo) ?? []) + guests.filter(g => addSelected.has(g.id)).reduce((n, g) => n + g.seats, 0)} / {capacityOf(addingTo)} seats after adding
+                {totalSeats(guestsAtTable(addingTo)) + guests.filter(g => addSelected.has(g.id)).reduce((n, g) => n + g.seats, 0)} / {capacityOf(addingTo)} seats after adding
               </p>
             )}
             <div className="max-h-72 overflow-y-auto space-y-1 pr-1">

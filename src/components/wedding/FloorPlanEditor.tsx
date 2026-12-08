@@ -1,25 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader2, Save } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import type { SeatingGuest } from "@/hooks/use-seating-guests";
-import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, normaliseConfig, Slot } from "@/lib/hall-layout";
+import { buildSlots, HallConfig, normaliseConfig, Slot } from "@/lib/hall-layout";
+import { useHallLayout } from "@/hooks/use-hall-layout";
+import { renameTable, tableKey } from "@/lib/table-names";
 import FloorPlanSvg, { readFloorPlanTheme } from "./FloorPlanSvg";
 import DownloadPlanButton from "./DownloadPlanButton";
 
-type Guest = Pick<SeatingGuest, "id" | "full_name" | "seats">;
 interface Props {
-  tableMap: Map<string, Guest[]>;
-  allTableNames: string[];
+  guests: SeatingGuest[];
   onGuestsChanged: () => void;
 }
 
-export default function FloorPlanEditor({ tableMap, allTableNames, onGuestsChanged }: Props) {
-  const [config, setConfig] = useState<HallConfig>(DEFAULT_HALL_CONFIG);
-  const [loading, setLoading] = useState(true);
+export default function FloorPlanEditor({ guests, onGuestsChanged }: Props) {
+  // The saved plan is shared with Seating and Table Layout; `config` is this screen's draft
+  // of the chair settings, which follows the saved plan until you start changing it.
+  const { config: saved, loading, save: saveHallLayout } = useHallLayout();
+  const [config, setConfig] = useState<HallConfig>(saved);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [editing, setEditing] = useState<Slot | null>(null);
@@ -27,58 +28,69 @@ export default function FloorPlanEditor({ tableMap, allTableNames, onGuestsChang
   const { toast } = useToast();
   const theme = useMemo(() => readFloorPlanTheme(), []);
 
-  useEffect(() => {
-    (async () => {
-      const { data } = await supabase.from("hall_layout").select("config").eq("id", "main").maybeSingle();
-      if (data?.config) setConfig(normaliseConfig(data.config));
-      setLoading(false);
-    })();
-  }, []);
+  useEffect(() => { if (!dirty) setConfig(saved); }, [saved, dirty]);
 
+  // Guests grouped by table, matched the same way as every other screen.
+  const tableMap = useMemo(() => {
+    const map = new Map<string, SeatingGuest[]>();
+    for (const g of guests) {
+      const key = tableKey(g.table_assignment);
+      if (!key) continue;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(g);
+    }
+    return map;
+  }, [guests]);
   const slots = useMemo(() => buildSlots(config), [config]);
   const occupancy = useMemo(() => {
     const o: Record<string, number> = {};
-    tableMap.forEach((gs, name) => { o[name.trim().toLowerCase()] = gs.reduce((s, g) => s + g.seats, 0); });
+    tableMap.forEach((gs, key) => { o[key] = gs.reduce((s, g) => s + g.seats, 0); });
     return o;
   }, [tableMap]);
-  const placed = new Set(slots.map(s => s.label.trim().toLowerCase()));
-  const unplaced = allTableNames.filter(n => !placed.has(n.trim().toLowerCase()));
+  const placed = new Set(slots.map(s => tableKey(s.label)));
+  const unplaced = Array.from(new Set(
+    guests.map(g => g.table_assignment?.trim()).filter((n): n is string => !!n && !placed.has(tableKey(n)))
+  ));
 
   const update = (patch: Partial<HallConfig>) => { setConfig(c => normaliseConfig({ ...c, ...patch })); setDirty(true); };
 
   const save = async (next = config) => {
     setSaving(true);
-    const { error } = await supabase.from("hall_layout").upsert({ id: "main", config: next as any });
+    try {
+      await saveHallLayout(next);
+    } catch (err: any) {
+      setSaving(false);
+      toast({ title: "Could not save floor plan", description: err.message, variant: "destructive" });
+      return false;
+    }
     setSaving(false);
-    if (error) { toast({ title: "Could not save floor plan", description: error.message, variant: "destructive" }); return false; }
     setDirty(false);
     toast({ title: "Floor plan saved" });
     return true;
   };
 
+  // Same rename as Seating and Table Layout: guests and the plan's name tag change together.
   const applyTag = async () => {
     if (!editing) return;
     const name = tagInput.trim();
     if (!name) return;
-    if (slots.some(s => s.id !== editing.id && s.label.trim().toLowerCase() === name.toLowerCase())) {
-      toast({ title: "That name is already on another table", variant: "destructive" });
-      return;
-    }
-    const old = editing.label;
-    const next = normaliseConfig({ ...config, labels: { ...config.labels, [editing.id]: name } });
-    setConfig(next);
-    // Guests seated under the old tag follow the table to its new name.
-    if (old !== name && (tableMap.get(old)?.length ?? 0) > 0 && !tableMap.has(name)) {
-      await supabase.from("guests").update({ table_assignment: name }).eq("table_assignment", old);
+    setSaving(true);
+    try {
+      const next = await renameTable(saved, guests, editing.label, name);
+      // Keep any unsaved chair settings, with the new name.
+      setConfig(c => normaliseConfig({ ...c, labels: next.labels }));
       onGuestsChanged();
+      toast({ title: `${editing.label} is now ${name}` });
+      setEditing(null);
+    } catch (err: any) {
+      toast({ title: "Could not rename the table", description: err.message, variant: "destructive" });
     }
-    setEditing(null);
-    await save(next);
+    setSaving(false);
   };
 
   if (loading) return <div className="py-16 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>;
 
-  const guestsAt = editing ? tableMap.get(editing.label) ?? [] : [];
+  const guestsAt = editing ? tableMap.get(tableKey(editing.label)) ?? [] : [];
   const num = (label: string, key: keyof HallConfig, min: number, max: number) => (
     <label className="text-xs text-muted-foreground space-y-1">
       <span>{label}</span>

@@ -7,9 +7,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
-import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, moveTableLabels, normaliseConfig, planBulkRename, tableCode, tableNumber, planRightWingRenumber, Slot, slotPosition, WING_LABEL } from "@/lib/hall-layout";
+import { buildSlots, HallConfig, moveTableLabels, normaliseConfig, planBulkRename, tableCode, tableNumber, planRightWingRenumber, Slot, slotPosition, WING_LABEL } from "@/lib/hall-layout";
 import FloorPlanSvg, { readFloorPlanTheme } from "./FloorPlanSvg";
 import DownloadPlanButton from "./DownloadPlanButton";
+import { useHallLayout } from "@/hooks/use-hall-layout";
+import { renameTable as renameTableEverywhere, seatGuests, tableKey } from "@/lib/table-names";
 import { downloadSeatingList, useLogoDataUrl } from "@/lib/seating-list";
 import { useSeatingGuests, type SeatingGuest } from "@/hooks/use-seating-guests";
 
@@ -22,8 +24,8 @@ const passLink = (name: string) => `/pass?name=${encodeURIComponent(name)}`;
 
 // Read-only master view of the hall: the same floor plan as the Seating tab, with guests overlaid.
 const TableLayout = () => {
-  const [config, setConfig] = useState<HallConfig>(DEFAULT_HALL_CONFIG);
-  const [layoutLoading, setLayoutLoading] = useState(true);
+  // Shared with Seating and Floor Plan: a save anywhere (or on another device) shows here.
+  const { config, loading: layoutLoading, save: saveHallLayout } = useHallLayout();
   // Shared with Seating: declined guests drop out and RSVP changes show up live.
   const { guests, loading: guestsLoading, refresh: fetchGuests } = useSeatingGuests();
   const loading = layoutLoading || guestsLoading;
@@ -52,20 +54,13 @@ const TableLayout = () => {
   const { toast } = useToast();
   const theme = useMemo(() => readFloorPlanTheme(), []);
 
-  useEffect(() => {
-    (async () => {
-      const { data } = await supabase.from("hall_layout").select("config").eq("id", "main").maybeSingle();
-      if (data?.config) setConfig(normaliseConfig(data.config));
-      setLayoutLoading(false);
-    })();
-  }, []);
 
   const slots = useMemo(() => buildSlots(config), [config]);
 
   const tableMap = useMemo(() => {
     const map = new Map<string, GuestEntry[]>();
     for (const g of guests) {
-      const key = g.table_assignment?.trim().toLowerCase();
+      const key = tableKey(g.table_assignment);
       if (!key) continue;
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(g);
@@ -73,7 +68,7 @@ const TableLayout = () => {
     return map;
   }, [guests]);
 
-  const guestsAt = useCallback((s: Slot) => tableMap.get(s.label.trim().toLowerCase()) ?? [], [tableMap]);
+  const guestsAt = useCallback((s: Slot) => tableMap.get(tableKey(s.label)) ?? [], [tableMap]);
 
   const occupancy = useMemo(() => {
     const o: Record<string, number> = {};
@@ -86,9 +81,9 @@ const TableLayout = () => {
   const roundSeats = rounds.length * config.seatsPerTable;
   const vipSeats = vips.length * config.vipSeats;
   const totalSeats = roundSeats + vipSeats + 2;
-  const seatedOnPlan = slots.reduce((n, s) => n + (occupancy[s.label.trim().toLowerCase()] ?? 0), 0);
+  const seatedOnPlan = slots.reduce((n, s) => n + (occupancy[tableKey(s.label)] ?? 0), 0);
 
-  const placed = new Set(slots.map(s => s.label.trim().toLowerCase()));
+  const placed = new Set(slots.map(s => tableKey(s.label)));
   const unplaced = Array.from(new Set(guests.map(g => g.table_assignment?.trim()).filter((n): n is string => !!n && !placed.has(n.toLowerCase()))));
 
   // "1–24" while a wing's numbers run unbroken; after tables move between wings, a count instead.
@@ -175,39 +170,28 @@ const TableLayout = () => {
     }
     const labels = Object.fromEntries(Object.entries(config.labels).filter(([id]) => id.startsWith("vip-")));
     const next = normaliseConfig({ ...config, labels, renumberedAt: new Date().toISOString() });
-    const { error } = await supabase.from("hall_layout").upsert({ id: "main", config: next as any });
+    try {
+      await saveHallLayout(next);
+      toast({ title: `${groups.length} tables moved to the ${WING_LABEL.right}` });
+    } catch (err: any) {
+      toast({ title: "Tables moved, but the floor plan didn't save", description: err.message, variant: "destructive" });
+    }
     setRenumbering(false);
-    if (error) { toast({ title: "Tables moved, but the floor plan didn't save", description: error.message, variant: "destructive" }); }
-    else { setConfig(next); toast({ title: `${groups.length} tables moved to the ${WING_LABEL.right}` }); }
     await fetchGuests();
   };
 
-  const saveLayout = async (next: HallConfig) => {
-    const { error } = await supabase.from("hall_layout").upsert({ id: "main", config: next as any });
-    if (error) throw error;
-    setConfig(next);
-  };
-
-  // Moves a captured set of guests (by id) to a table name, so two moves never mix groups.
-  const moveGuests = async (ids: string[], to: string) => {
-    if (ids.length === 0) return;
-    const { error } = await supabase.from("guests").update({ table_assignment: to }).in("id", ids);
-    if (error) throw error;
-  };
+  const saveLayout = async (next: HallConfig) => { await saveHallLayout(next); };
+  const moveGuests = seatGuests;
 
   // New name tag for the selected table; its guests follow it.
   const renameTable = async () => {
     if (!selected) return;
     const name = nameInput.trim();
     if (!name || name === selected.label) { setEditMode(null); return; }
-    if (slots.some(s => s.id !== selected.id && s.label.trim().toLowerCase() === name.toLowerCase())) {
-      toast({ title: "Another table already has that name", variant: "destructive" });
-      return;
-    }
     setSaving(true);
     try {
-      await moveGuests(seated.map(g => g.id), name);
-      await saveLayout(normaliseConfig({ ...config, labels: { ...config.labels, [selected.id]: name } }));
+      // Same rename Seating uses: guests and the plan's name tag change together.
+      await renameTableEverywhere(config, guests, selected.label, name);
       toast({ title: `${selected.label} is now ${name}` });
       setEditMode(null);
     } catch (err: any) {
@@ -647,6 +631,16 @@ const TableLayout = () => {
           {editMode === "rename" ? (
             <div className="space-y-2">
               <Input value={nameInput} maxLength={40} onChange={e => setNameInput(e.target.value)} onKeyDown={e => e.key === "Enter" && renameTable()} autoFocus />
+              {unplaced.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Seated at tables not on the plan yet. Pick one to put it here:</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {unplaced.map(n => (
+                      <button key={n} onClick={() => setNameInput(n)} className={`text-xs px-2.5 py-1 rounded-full border ${nameInput === n ? "border-primary text-primary" : "border-border/50 text-muted-foreground"}`}>{n}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <p className="text-xs text-muted-foreground">
                 Everyone at this table moves with it, and their table card shows the new name.
               </p>
