@@ -31,9 +31,9 @@ export default function FloorPlanSvg({ slots, colors, serif, sans, highlightId, 
     <svg xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} width={VIEW_W} height={VIEW_H} role="img" aria-label="Reception hall floor plan">
       <rect width={VIEW_W} height={VIEW_H} fill={colors.bg} />
       {box(390, 40, 220, 60, "Couple's Seat")}
-      {box(110, 150, 160, 54, "DJ")}
+      {box(110, 150, 160, 54, "Band")}
       {box(380, 140, 240, 72, "Dance Floor")}
-      {box(730, 150, 160, 54, "Band")}
+      {box(730, 150, 160, 54, "DJ")}
       <line x1={WALKWAY.x1} y1={WALKWAY.y1} x2={WALKWAY.x1} y2={WALKWAY.y2} stroke={colors.ink} strokeWidth={3} />
       <line x1={WALKWAY.x2} y1={WALKWAY.y1} x2={WALKWAY.x2} y2={WALKWAY.y2} stroke={colors.ink} strokeWidth={3} />
       <text x={500} y={820} textAnchor="middle" fontFamily={sans} fontWeight={700} fontSize={30} fill={colors.ink} transform="rotate(-90 500 820)" letterSpacing={4}>WALK WAY</text>
@@ -75,8 +75,13 @@ export default function FloorPlanSvg({ slots, colors, serif, sans, highlightId, 
             )}
             {s.kind === "round" && code ? (
               <>
-                <text x={s.x} y={s.y - s.r * 0.22} textAnchor="middle" fontFamily={sans} fontWeight={600} fontSize={Math.max(6, s.r * 0.26)} letterSpacing={0.5} fill={colors.muted}>{code.prefix}</text>
-                <text x={s.x} y={s.y + s.r * 0.42} textAnchor="middle" fontFamily={serif} fontWeight={700} fontSize={s.r * 0.72} fill={colors.ink}>{codeNumber}</text>
+                {/* Short codes (GF, EF, LW…) are large and dark so they read at a glance; the
+                    longer word TABLE stays smaller to fit inside the circle. */}
+                <text x={s.x} y={s.y - s.r * (code.prefix.length <= 3 ? 0.06 : 0.2)} textAnchor="middle" fontFamily={sans} fontWeight={800}
+                  fontSize={code.prefix.length <= 3 ? s.r * 0.46 : Math.max(6, s.r * 0.27)} letterSpacing={code.prefix.length <= 3 ? 0.3 : 0.5}
+                  fill={code.prefix.length <= 3 ? colors.ink : colors.muted}>{code.prefix}</text>
+                <text x={s.x} y={s.y + s.r * (code.prefix.length <= 3 ? 0.56 : 0.46)} textAnchor="middle" fontFamily={serif} fontWeight={700}
+                  fontSize={s.r * (code.prefix.length <= 3 ? 0.58 : 0.68)} fill={colors.ink}>{codeNumber}</text>
               </>
             ) : s.kind === "round" ? (
               <text x={s.x} y={s.y + s.r * 0.16} textAnchor="middle" fontFamily={sans} fontWeight={600} fontSize={Math.max(10, s.r * (short.length > 4 ? 0.34 : 0.5))} fill={colors.ink}>{short}</text>
