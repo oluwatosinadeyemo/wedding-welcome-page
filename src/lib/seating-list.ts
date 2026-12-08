@@ -24,8 +24,9 @@ export function useLogoDataUrl() {
   return logo;
 }
 
-// Downloads every occupied table and its guests as a single A4 page.
-export function downloadSeatingList(guests: SeatingGuest[], config: HallConfig, logo: string | null) {
+// Downloads every occupied table and its guests as a single A4 page,
+// or just one wing's tables (its VIP table included) when a side is given.
+export function downloadSeatingList(guests: SeatingGuest[], config: HallConfig, logo: string | null, side?: "left" | "right") {
   const slots = buildSlots(config);
   const byTable = new Map<string, SeatingGuest[]>();
   for (const g of guests) {
@@ -34,14 +35,20 @@ export function downloadSeatingList(guests: SeatingGuest[], config: HallConfig, 
     if (!byTable.has(name)) byTable.set(name, []);
     byTable.get(name)!.push(g);
   }
-  const tables = Array.from(byTable.keys()).sort(compareTableNames).map(name => {
+  const names = Array.from(byTable.keys())
+    .filter(name => !side || findSlot(slots, name)?.side === side)
+    .sort(compareTableNames);
+  const tables = names.map(name => {
     const slot = findSlot(slots, name);
     return {
       name,
       guests: byTable.get(name)!.slice().sort((a, b) => a.full_name.localeCompare(b.full_name)),
-      wing: slot ? WING_LABEL[slot.side] : null,
+      // A one-wing list already says the wing in its title.
+      wing: slot && !side ? WING_LABEL[slot.side] : null,
       capacity: slot?.seats,
     };
   });
-  void deliverFile(buildSeatingSummaryPdf(tables, logo), "tosin-pelumi-seating-list.pdf");
+  const wing = side ? WING_LABEL[side] : null;
+  const file = wing ? `tosin-pelumi-seating-list-${wing.toLowerCase().replace(/\s+/g, "-")}.pdf` : "tosin-pelumi-seating-list.pdf";
+  void deliverFile(buildSeatingSummaryPdf(tables, logo, wing), file);
 }

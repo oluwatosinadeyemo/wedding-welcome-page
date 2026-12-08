@@ -1,4 +1,5 @@
 import { jsPDF } from "jspdf";
+import { TABLE_CODE_LEGEND } from "./hall-layout";
 
 export interface TableListGuest { full_name: string; seats: number }
 
@@ -65,12 +66,12 @@ export interface SeatingSummaryTable {
 
 // Every table and its guests on one A4 page: tables flow down columns, and the
 // text shrinks until everything fits.
-export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUrl: string | null): Blob {
+export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUrl: string | null, wing?: string | null): Blob {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const W = 210;
   const left = 12;
   const right = W - 12;
-  const top = 44;
+  const top = 48;
   const bottom = 284;
   const gutter = 6;
 
@@ -80,11 +81,38 @@ export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUr
   doc.setTextColor(255, 255, 255);
   doc.setFont("times", "bold");
   doc.setFontSize(20);
-  doc.text("Seating List", W / 2, 15, { align: "center" });
+  doc.text(wing ? `Seating List · ${wing}` : "Seating List", W / 2, 15, { align: "center" });
   doc.setTextColor(220, 226, 240);
   doc.setFont("times", "normal");
   doc.setFontSize(10);
   doc.text("TOSIN & PELUMI  ·  12 DECEMBER 2026  ·  #T&P2026", W / 2, 23, { align: "center" });
+
+  // Legend: what the codes in table names stand for.
+  doc.setFillColor(240, 242, 248);
+  doc.roundedRect(left, 33, right - left, 9, 1.5, 1.5, "F");
+  const legendParts = TABLE_CODE_LEGEND.map(([code, meaning]) => ({ code, meaning: ` ${meaning}` }));
+  const sep = "     ";
+  doc.setFontSize(9);
+  const partWidth = (p: { code: string; meaning: string }) => {
+    doc.setFont("helvetica", "bold");
+    const w = doc.getTextWidth(p.code);
+    doc.setFont("helvetica", "normal");
+    return w + doc.getTextWidth(p.meaning);
+  };
+  doc.setFont("helvetica", "normal");
+  const sepWidth = doc.getTextWidth(sep);
+  const legendWidth = legendParts.reduce((w, p) => w + partWidth(p), 0) + sepWidth * (legendParts.length - 1);
+  let lx = W / 2 - legendWidth / 2;
+  legendParts.forEach((p, i) => {
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(16, 24, 48);
+    doc.text(p.code, lx, 38.8);
+    lx += doc.getTextWidth(p.code);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(90, 90, 105);
+    doc.text(p.meaning, lx, 38.8);
+    lx += doc.getTextWidth(p.meaning) + (i < legendParts.length - 1 ? sepWidth : 0);
+  });
 
   const seatsOf = (t: SeatingSummaryTable) => t.guests.reduce((s, g) => s + Math.max(1, g.seats), 0);
 
@@ -102,11 +130,15 @@ export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUr
     }
     return true;
   };
+  // Two or three columns keep long names whole; four only when nothing else fits.
   let size = 5;
   let cols = 4;
-  search: for (let s = 12; s >= 5; s -= 0.5) {
-    for (const c of [2, 3, 4]) {
-      if (fits(s, c)) { size = s; cols = c; break search; }
+  const passes: [number[], number][] = [[[2, 3], 7], [[3, 4], 5]];
+  search: for (const [colOptions, minSize] of passes) {
+    for (let s = 12; s >= minSize; s -= 0.5) {
+      for (const c of colOptions) {
+        if (fits(s, c)) { size = s; cols = c; break search; }
+      }
     }
   }
 
@@ -127,7 +159,9 @@ export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUr
     const x = left + col * (colWidth + gutter);
 
     // Table name, with wing and seat count on the right.
-    const meta = [t.wing, t.capacity ? `${seatsOf(t)}/${t.capacity}` : `${seatsOf(t)} seats`].filter(Boolean).join("  ·  ");
+    // Seats taken; the wing goes in only when the name doesn't already say it (LW/RW codes do).
+    const code = /^(LW|RW)\b/i.test(t.name.trim());
+    const meta = [code ? null : t.wing, t.capacity ? `${seatsOf(t)}/${t.capacity}` : `${seatsOf(t)} seats`].filter(Boolean).join("  ·  ");
     doc.setFont("helvetica", "normal");
     doc.setFontSize(size * 0.78);
     // Over-full tables stand out in red.

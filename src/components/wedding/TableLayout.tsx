@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, Search, PanelRightClose, PanelRightOpen, Ticket, ExternalLink, Users, ArrowRight, Pencil, ArrowLeftRight, Move, Replace } from "lucide-react";
+import { Loader2, Search, PanelRightClose, PanelRightOpen, Ticket, ExternalLink, Users, ArrowRight, Pencil, ArrowLeftRight, Move, Replace, Tags } from "lucide-react";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
-import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, moveTableLabels, normaliseConfig, tableNumber, planRightWingRenumber, Slot, slotPosition, WING_LABEL } from "@/lib/hall-layout";
+import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, moveTableLabels, normaliseConfig, planBulkRename, tableCode, tableNumber, planRightWingRenumber, Slot, slotPosition, WING_LABEL } from "@/lib/hall-layout";
 import FloorPlanSvg, { readFloorPlanTheme } from "./FloorPlanSvg";
 import DownloadPlanButton from "./DownloadPlanButton";
 import { downloadSeatingList, useLogoDataUrl } from "@/lib/seating-list";
@@ -37,6 +37,14 @@ const TableLayout = () => {
   const [nameInput, setNameInput] = useState("");
   const [swapWithId, setSwapWithId] = useState("");
   const [saving, setSaving] = useState(false);
+  // Rename Tables: give a wing's tables coded names such as "LW - 01".
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkSide, setBulkSide] = useState<"left" | "right">("left");
+  const [bulkScope, setBulkScope] = useState<"all" | "range">("all");
+  const [bulkFrom, setBulkFrom] = useState(13);
+  const [bulkTo, setBulkTo] = useState(20);
+  const [bulkPrefix, setBulkPrefix] = useState("LW");
+  const [bulkStart, setBulkStart] = useState(1);
   // Table being moved: the next tap on the plan picks its new spot.
   const [moving, setMoving] = useState<Slot | null>(null);
   const planRef = useRef<HTMLDivElement>(null);
@@ -99,7 +107,7 @@ const TableLayout = () => {
       if (view === "right" && s.side !== "right") return false;
       if (view === "vip" && s.kind !== "vip") return false;
       if (!q) return true;
-      if (/^\d+$/.test(q)) return tableNumber(s) === Number(q);
+      if (/^\d+$/.test(q)) return tableCode(s.label)?.num === Number(q);
       return s.label.toLowerCase().includes(q) || guestsAt(s).some(g => g.full_name.toLowerCase().includes(q));
     }).map(s => s.id));
   }, [slots, view, query, guestsAt]);
@@ -211,6 +219,42 @@ const TableLayout = () => {
 
   // Swaps everyone at the selected table with everyone at another table (either can be empty).
   // Two tables trade names; everyone stays in their chair, so their passes show the other number.
+  const bulkPlan = planBulkRename(slots, {
+    side: bulkSide,
+    prefix: bulkPrefix,
+    start: Math.max(1, bulkStart || 1),
+    range: bulkScope === "range" ? { from: bulkFrom, to: bulkTo } : undefined,
+  });
+
+  const openBulk = (side: "left" | "right") => {
+    setBulkSide(side);
+    setBulkScope(side === "left" ? "all" : "range");
+    setBulkPrefix(side === "left" ? "LW" : "RW");
+    setBulkStart(1);
+    setBulkOpen(true);
+  };
+
+  // Renames the chosen tables in one go; guests at each table move with its name.
+  const applyBulkRename = async () => {
+    const { moves, conflicts } = bulkPlan;
+    if (moves.length === 0 || conflicts.length > 0 || !bulkPrefix.trim()) return;
+    setSaving(true);
+    try {
+      // Capture each table's guests before renaming anything, so groups never mix.
+      const groups = moves.map(m => ({ ...m, ids: guestsAt(slots.find(s => s.id === m.slotId)!).map(g => g.id) }));
+      for (const g of groups) await moveGuests(g.ids, g.to);
+      const labels = { ...config.labels };
+      moves.forEach(m => { labels[m.slotId] = m.to; });
+      await saveLayout(normaliseConfig({ ...config, labels }));
+      toast({ title: `${moves.length} table${moves.length !== 1 ? "s" : ""} renamed`, description: `${moves[0].to} to ${moves[moves.length - 1].to}. Everyone stays at their table.` });
+      setBulkOpen(false);
+    } catch (err: any) {
+      toast({ title: "Could not rename the tables", description: err.message, variant: "destructive" });
+    }
+    setSaving(false);
+    await fetchGuests();
+  };
+
   const swapNames = async () => {
     const other = slots.find(s => s.id === swapWithId);
     if (!selected || !other) return;
@@ -323,7 +367,7 @@ const TableLayout = () => {
           <Input
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder={`Search table # (1–${rounds.length}), VIP, or guest…`}
+            placeholder="Search a table (7, LW - 01), VIP or guest…"
             className="pl-9 bg-background/50"
           />
         </div>
@@ -332,8 +376,11 @@ const TableLayout = () => {
             config={config}
             slots={slots}
             occupancy={occupancy}
-            onSeatingList={() => downloadSeatingList(guests, config, logoDataUrl)}
+            onSeatingList={side => downloadSeatingList(guests, config, logoDataUrl, side)}
           />
+          <Button variant="outline" size="sm" className="border-border/50" onClick={() => openBulk("left")}>
+            <Tags className="w-4 h-4 mr-1" />Rename Tables
+          </Button>
           <Link to="/pass" target="_blank">
             <Button variant="outline" size="sm" className="border-primary/30 text-primary hover:bg-primary/10">
               <Ticket className="w-4 h-4 mr-1" />Digital Pass
@@ -568,6 +615,74 @@ const TableLayout = () => {
             <Button variant="outline" onClick={() => setEditMode(null)}>Cancel</Button>
             <Button onClick={editMode === "rename" ? renameTable : editMode === "swapNames" ? swapNames : swapTables} disabled={saving || (editMode === "rename" ? !nameInput.trim() : !swapWithId)}>
               {saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}{editMode === "rename" ? "Save Name" : editMode === "swapNames" ? "Swap Names" : "Swap Guests"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bulkOpen} onOpenChange={setBulkOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-serif">Rename Tables</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2">
+              {(["left", "right"] as const).map(side => (
+                <Button key={side} variant={bulkSide === side ? "default" : "outline"} size="sm" onClick={() => openBulk(side)}>
+                  {WING_LABEL[side]}
+                </Button>
+              ))}
+            </div>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm text-foreground">
+                <input type="radio" className="accent-primary" checked={bulkScope === "all"} onChange={() => setBulkScope("all")} />
+                Every table in the {WING_LABEL[bulkSide]}, in plan order
+              </label>
+              <label className="flex flex-wrap items-center gap-2 text-sm text-foreground">
+                <input type="radio" className="accent-primary" checked={bulkScope === "range"} onChange={() => setBulkScope("range")} />
+                Only Table
+                <Input type="number" min={1} value={bulkFrom} onChange={e => { setBulkFrom(Number(e.target.value)); setBulkScope("range"); }} className="w-16 h-8 bg-background/50" />
+                to Table
+                <Input type="number" min={1} value={bulkTo} onChange={e => { setBulkTo(Number(e.target.value)); setBulkScope("range"); }} className="w-16 h-8 bg-background/50" />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="text-xs text-muted-foreground space-y-1">
+                <span>Code</span>
+                <Input value={bulkPrefix} maxLength={6} onChange={e => setBulkPrefix(e.target.value.replace(/[^A-Za-z]/g, "").toUpperCase())} className="bg-background/50" />
+              </label>
+              <label className="text-xs text-muted-foreground space-y-1">
+                <span>Start numbering at</span>
+                <Input type="number" min={1} value={bulkStart} onChange={e => setBulkStart(Number(e.target.value))} className="bg-background/50" />
+              </label>
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-foreground mb-1">
+                {bulkPlan.moves.length === 0 ? "No tables match" : `${bulkPlan.moves.length} table${bulkPlan.moves.length !== 1 ? "s" : ""} will be renamed`}
+              </p>
+              <ul className="max-h-56 overflow-y-auto rounded-lg border border-border/50 divide-y divide-border/30 text-xs">
+                {bulkPlan.moves.map(m => {
+                  const n = guestsAt(slots.find(s => s.id === m.slotId)!).reduce((t, g) => t + seatsFor(g), 0);
+                  return (
+                    <li key={m.slotId} className="flex items-center gap-2 px-3 py-1.5">
+                      <span className="text-muted-foreground w-20 truncate">{m.from}</span>
+                      <ArrowRight className="w-3 h-3 text-muted-foreground flex-shrink-0" />
+                      <span className={bulkPlan.conflicts.includes(m.to) ? "text-red-400" : "text-primary"}>{m.to}</span>
+                      <span className="ml-auto text-muted-foreground">{n ? `${n} seated` : "empty"}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+              {bulkPlan.conflicts.length > 0 && (
+                <p className="text-xs text-red-400 mt-2">Already used by another table: {bulkPlan.conflicts.join(", ")}. Change the code or starting number.</p>
+              )}
+              <p className="text-xs text-muted-foreground mt-2">Guests stay at their tables; their passes show the new names.</p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBulkOpen(false)}>Cancel</Button>
+            <Button onClick={applyBulkRename} disabled={saving || bulkPlan.moves.length === 0 || bulkPlan.conflicts.length > 0 || !bulkPrefix.trim()}>
+              {saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}Rename {bulkPlan.moves.length || ""} Tables
             </Button>
           </DialogFooter>
         </DialogContent>
