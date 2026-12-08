@@ -64,21 +64,39 @@ export interface SeatingSummaryTable {
   capacity?: number;
 }
 
-// Every table and its guests on one A4 page: tables flow down columns, and the
-// text shrinks until everything fits.
-export function buildSeatingSummaryPdf(
-  tables: SeatingSummaryTable[],
+export interface SeatingPlanWing {
+  /** e.g. "Right Wing"; printed above the wing when both wings share the page. */
+  label: string;
+  /** The wing's VIP long table, shown as a band above its round tables. */
+  vip?: SeatingSummaryTable | null;
+  /** Round tables exactly as on the floor plan: rows from the dance floor down, columns left to right. */
+  rows: (SeatingSummaryTable | null)[][];
+  /** The cross-aisle on the plan falls after this many rows. */
+  aisleAfter?: number;
+}
+
+const seatsOf = (t: SeatingSummaryTable) => t.guests.reduce((s, g) => s + Math.max(1, g.seats), 0);
+
+// The seating list laid out like the floor plan, on one A4 page: a single wing in portrait,
+// or both wings side by side in landscape (Left Wing on the left, as you face the dance floor).
+// Text shrinks until everything fits. Tables not on the plan go in a band at the bottom.
+export function buildSeatingPlanPdf(
+  wings: SeatingPlanWing[],
+  offPlan: SeatingSummaryTable[],
   logoDataUrl: string | null,
-  wing?: string | null,
+  title: string,
   legend: [string, string][] = TABLE_CODE_LEGEND
 ): Blob {
-  const doc = new jsPDF({ unit: "mm", format: "a4" });
-  const W = 210;
+  const landscape = wings.length > 1;
+  const doc = new jsPDF({ unit: "mm", format: "a4", orientation: landscape ? "landscape" : "portrait" });
+  const W = landscape ? 297 : 210;
+  const H = landscape ? 210 : 297;
   const left = 12;
   const right = W - 12;
   const top = 48;
-  const bottom = 284;
-  const gutter = 6;
+  const bottom = H - 11;
+  const walkway = 12;
+  const colGap = 4;
 
   doc.setFillColor(16, 24, 48);
   doc.rect(0, 0, W, 30, "F");
@@ -86,7 +104,7 @@ export function buildSeatingSummaryPdf(
   doc.setTextColor(255, 255, 255);
   doc.setFont("times", "bold");
   doc.setFontSize(20);
-  doc.text(wing ? `Seating List · ${wing}` : "Seating List", W / 2, 15, { align: "center" });
+  doc.text(title, W / 2, 15, { align: "center" });
   doc.setTextColor(220, 226, 240);
   doc.setFont("times", "normal");
   doc.setFontSize(10);
@@ -97,27 +115,17 @@ export function buildSeatingSummaryPdf(
   doc.roundedRect(left, 33, right - left, 9, 1.5, 1.5, "F");
   const legendParts = legend.map(([code, meaning]) => ({ code, meaning: ` ${meaning}` }));
   const sep = "     ";
-  // Shrinks a little if the full seven-code legend would run past the strip.
   let legendSize = 9;
-  const measure = () => {
+  const measureLegend = () => {
     doc.setFontSize(legendSize);
     doc.setFont("helvetica", "bold");
     const codes = legendParts.reduce((w, p) => w + doc.getTextWidth(p.code), 0);
     doc.setFont("helvetica", "normal");
     return codes + legendParts.reduce((w, p) => w + doc.getTextWidth(p.meaning), 0) + doc.getTextWidth(sep) * (legendParts.length - 1);
   };
-  while (legendSize > 6 && measure() > right - left - 6) legendSize -= 0.5;
+  while (legendSize > 6 && measureLegend() > right - left - 6) legendSize -= 0.5;
+  let lx = W / 2 - measureLegend() / 2;
   doc.setFontSize(legendSize);
-  const partWidth = (p: { code: string; meaning: string }) => {
-    doc.setFont("helvetica", "bold");
-    const w = doc.getTextWidth(p.code);
-    doc.setFont("helvetica", "normal");
-    return w + doc.getTextWidth(p.meaning);
-  };
-  doc.setFont("helvetica", "normal");
-  const sepWidth = doc.getTextWidth(sep);
-  const legendWidth = legendParts.reduce((w, p) => w + partWidth(p), 0) + sepWidth * (legendParts.length - 1);
-  let lx = W / 2 - legendWidth / 2;
   legendParts.forEach((p, i) => {
     doc.setFont("helvetica", "bold");
     doc.setTextColor(16, 24, 48);
@@ -126,41 +134,36 @@ export function buildSeatingSummaryPdf(
     doc.setFont("helvetica", "normal");
     doc.setTextColor(90, 90, 105);
     doc.text(p.meaning, lx, 38.8);
-    lx += doc.getTextWidth(p.meaning) + (i < legendParts.length - 1 ? sepWidth : 0);
+    lx += doc.getTextWidth(p.meaning) + (i < legendParts.length - 1 ? doc.getTextWidth(sep) : 0);
   });
 
-  const seatsOf = (t: SeatingSummaryTable) => t.guests.reduce((s, g) => s + Math.max(1, g.seats), 0);
-
-  // Largest text size (and fewest columns) at which every table fits.
   const lineHeight = (size: number) => size * 0.3528 * 1.35;
-  // Name line, details line, then one line per guest (empty tables have none).
-  const blockHeight = (t: SeatingSummaryTable, size: number) =>
-    lineHeight(size) * (t.guests.length ? 2.15 + t.guests.length : 2.05) + lineHeight(size) * 0.6;
-  const fits = (size: number, cols: number) => {
-    let col = 0;
-    let y = top;
-    for (const t of tables) {
-      const h = blockHeight(t, size);
-      if (y + h > bottom && y > top) { col++; y = top; }
-      if (col >= cols || y + h > bottom) return false;
-      y += h;
-    }
-    return true;
+  const cols = Math.max(1, ...wings.flatMap(w => w.rows.map(r => r.length)));
+  const wingWidth = (right - left - walkway * (wings.length - 1)) / wings.length;
+  const cellWidth = (wingWidth - colGap * (cols - 1)) / cols;
+  // Name line, details line, then guests (spread over `guestCols` columns in a VIP band).
+  const blockHeight = (t: SeatingSummaryTable | null, size: number, guestCols = 1) => {
+    if (!t) return 0;
+    const lines = Math.ceil(t.guests.length / guestCols);
+    return lineHeight(size) * (lines ? 2.15 + lines : 2.05) + lineHeight(size) * 0.7;
   };
-  // Two or three columns keep long names whole; four only when nothing else fits.
-  let size = 5;
-  let cols = 4;
-  const passes: [number[], number][] = [[[2, 3], 7], [[3, 4], 5]];
-  search: for (const [colOptions, minSize] of passes) {
-    for (let s = 12; s >= minSize; s -= 0.5) {
-      for (const c of colOptions) {
-        if (fits(s, c)) { size = s; cols = c; break search; }
-      }
-    }
+  const rowHeight = (row: (SeatingSummaryTable | null)[], size: number) => Math.max(0, ...row.map(t => blockHeight(t, size)));
+  const offPlanRows: SeatingSummaryTable[][] = [];
+  const offCols = landscape ? cols * 2 : cols;
+  for (let i = 0; i < offPlan.length; i += offCols) offPlanRows.push(offPlan.slice(i, i + offCols));
+  const wingHeight = (w: SeatingPlanWing, size: number) =>
+    (landscape ? lineHeight(size) * 1.6 : 0) +
+    blockHeight(w.vip ?? null, size, cols) +
+    w.rows.reduce((h, r) => h + rowHeight(r, size), 0) +
+    (w.aisleAfter ? lineHeight(size) * 0.9 : 0);
+  const offPlanHeight = (size: number) =>
+    offPlanRows.length ? lineHeight(size) * 1.6 + offPlanRows.reduce((h, r) => h + rowHeight(r, size), 0) : 0;
+  let size = 4.5;
+  for (let s = 11; s >= 4.5; s -= 0.25) {
+    if (Math.max(...wings.map(w => wingHeight(w, s))) + offPlanHeight(s) <= bottom - top) { size = s; break; }
   }
-
-  const colWidth = (right - left - gutter * (cols - 1)) / cols;
   const lh = lineHeight(size);
+
   const clip = (text: string, width: number) => {
     if (doc.getTextWidth(text) <= width) return text;
     let cut = text;
@@ -168,15 +171,8 @@ export function buildSeatingSummaryPdf(
     return cut.trimEnd() + "…";
   };
 
-  let col = 0;
-  let y = top;
-  for (const t of tables) {
-    const h = blockHeight(t, size);
-    if (y + h > bottom && y > top) { col++; y = top; }
-    const x = left + col * (colWidth + gutter);
-
-    // Table name on its own line so it's never cut short; details on a small line below.
-    // The wing is left out when the name already says it (LW/RW codes do).
+  // One table: name, a details line (wing if needed, seats taken, seats free), then its guests.
+  const drawTable = (t: SeatingSummaryTable, x: number, y: number, width: number, guestCols = 1) => {
     const code = /^(LW|RW)\b/i.test(t.name.trim());
     const free = t.capacity ? t.capacity - seatsOf(t) : 0;
     const meta = [
@@ -189,27 +185,84 @@ export function buildSeatingSummaryPdf(
     doc.setFont("times", "bold");
     doc.setFontSize(size * 1.1);
     doc.setTextColor(16, 24, 48);
-    doc.text(clip(t.name, colWidth), x, y + lh * 0.9);
+    doc.text(clip(t.name, width), x, y + lh * 0.9);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(size * 0.72);
-    // Over-full tables stand out in red.
     if (t.capacity && seatsOf(t) > t.capacity) doc.setTextColor(200, 40, 40);
     else doc.setTextColor(110, 110, 125);
-    doc.text(clip(meta, colWidth), x, y + lh * 1.7);
+    doc.text(clip(meta, width), x, y + lh * 1.7);
     doc.setDrawColor(16, 24, 48);
     doc.setLineWidth(0.3);
-    doc.line(x, y + lh * 1.95, x + colWidth, y + lh * 1.95);
-
+    doc.line(x, y + lh * 1.95, x + width, y + lh * 1.95);
     doc.setFont("times", "normal");
     doc.setFontSize(size);
     doc.setTextColor(16, 16, 24);
+    const perCol = Math.ceil(t.guests.length / guestCols);
+    const guestWidth = (width - colGap * (guestCols - 1)) / guestCols;
     t.guests.forEach((g, i) => {
       const extra = g.seats > 1 ? `  (+${g.seats - 1})` : "";
-      doc.text(clip(`${g.full_name}${extra}`, colWidth), x, y + lh * (2.15 + i + 0.85));
+      const gx = x + Math.floor(i / perCol) * (guestWidth + colGap);
+      doc.text(clip(`${g.full_name}${extra}`, guestWidth), gx, y + lh * (2.15 + (i % perCol) + 0.85));
     });
-    y += h;
+  };
+
+  const drawRows = (rows: (SeatingSummaryTable | null)[][], x0: number, y0: number, aisleAfter?: number) => {
+    let y = y0;
+    rows.forEach((row, r) => {
+      row.forEach((t, c) => { if (t) drawTable(t, x0 + c * (cellWidth + colGap), y, cellWidth); });
+      y += rowHeight(row, size);
+      if (aisleAfter && r === aisleAfter - 1) {
+        // The cross-aisle between the front and back halves of the wing.
+        doc.setDrawColor(200, 204, 215);
+        doc.setLineWidth(0.2);
+        doc.setLineDashPattern([1, 1], 0);
+        doc.line(x0, y + lh * 0.35, x0 + wingWidth, y + lh * 0.35);
+        doc.setLineDashPattern([], 0);
+        y += lh * 0.9;
+      }
+    });
+    return y;
+  };
+
+  let lowest = top;
+  wings.forEach((w, i) => {
+    const x0 = left + i * (wingWidth + walkway);
+    let y = top;
+    if (landscape) {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(size * 0.95);
+      doc.setTextColor(16, 24, 48);
+      doc.text(w.label.toUpperCase(), x0, y + lh * 0.95);
+      y += lh * 1.6;
+    }
+    if (w.vip) {
+      drawTable(w.vip, x0, y, wingWidth, cols);
+      y += blockHeight(w.vip, size, cols);
+    }
+    lowest = Math.max(lowest, drawRows(w.rows, x0, y, w.aisleAfter));
+  });
+  if (landscape) {
+    // The walkway between the wings, as on the plan.
+    doc.setDrawColor(200, 204, 215);
+    doc.setLineWidth(0.3);
+    const mid = left + wingWidth + walkway / 2;
+    doc.line(mid, top, mid, lowest);
+  }
+  if (offPlanRows.length) {
+    let y = lowest + lh * 0.4;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(size * 0.95);
+    doc.setTextColor(150, 110, 20);
+    doc.text("NOT ON THE FLOOR PLAN", left, y + lh * 0.95);
+    y += lh * 1.6;
+    const offWidth = (right - left - colGap * (offCols - 1)) / offCols;
+    for (const row of offPlanRows) {
+      row.forEach((t, c) => drawTable(t, left + c * (offWidth + colGap), y, offWidth));
+      y += rowHeight(row, size);
+    }
   }
 
+  const tables = [...wings.flatMap(w => [w.vip, ...w.rows.flat()]), ...offPlan].filter((t): t is SeatingSummaryTable => !!t);
   const guestCount = tables.reduce((n, t) => n + t.guests.length, 0);
   const seatCount = tables.reduce((n, t) => n + seatsOf(t), 0);
   const capacity = tables.reduce((n, t) => n + (t.capacity ?? 0), 0);
@@ -223,7 +276,7 @@ export function buildSeatingSummaryPdf(
       `${guestCount} guests`,
       capacity ? `${seatCount} of ${capacity} seats taken` : `${seatCount} seats`,
     ].join("  ·  "),
-    W / 2, 292, { align: "center" }
+    W / 2, H - 5, { align: "center" }
   );
   return doc.output("blob");
 }
