@@ -234,10 +234,9 @@ const TableLayout = () => {
     setBulkOpen(true);
   };
 
-  // Renames the chosen tables in one go; guests at each table move with its name.
-  const applyBulkRename = async () => {
-    const { moves, conflicts } = bulkPlan;
-    if (moves.length === 0 || conflicts.length > 0 || !bulkPrefix.trim()) return;
+  // Renames tables in one go; each table's guests move with its name. `extra` lets a caller
+  // save a flag alongside the new names.
+  const renameTables = async (moves: { slotId: string; from: string; to: string }[], extra: Partial<HallConfig> = {}) => {
     setSaving(true);
     try {
       // Capture each table's guests before renaming anything, so groups never mix.
@@ -245,15 +244,38 @@ const TableLayout = () => {
       for (const g of groups) await moveGuests(g.ids, g.to);
       const labels = { ...config.labels };
       moves.forEach(m => { labels[m.slotId] = m.to; });
-      await saveLayout(normaliseConfig({ ...config, labels }));
-      toast({ title: `${moves.length} table${moves.length !== 1 ? "s" : ""} renamed`, description: `${moves[0].to} to ${moves[moves.length - 1].to}. Everyone stays at their table.` });
-      setBulkOpen(false);
+      await saveLayout(normaliseConfig({ ...config, ...extra, labels }));
+      toast({ title: `${moves.length} table${moves.length !== 1 ? "s" : ""} renamed`, description: "Everyone stays at their table; passes show the new names." });
+      return true;
     } catch (err: any) {
       toast({ title: "Could not rename the tables", description: err.message, variant: "destructive" });
+      return false;
+    } finally {
+      setSaving(false);
+      await fetchGuests();
     }
-    setSaving(false);
-    await fetchGuests();
   };
+
+  const applyBulkRename = async () => {
+    const { moves, conflicts } = bulkPlan;
+    if (moves.length === 0 || conflicts.length > 0 || !bulkPrefix.trim()) return;
+    if (await renameTables(moves)) setBulkOpen(false);
+  };
+
+  // The agreed naming, ready to apply in one click: every Left Wing table becomes
+  // LW - 01 to LW - 24, and Right Wing Tables 13 to 20 become RW - 01 to RW - 08.
+  const codePlan = useMemo(() => {
+    const left = planBulkRename(slots, { side: "left", prefix: "LW", start: 1 });
+    const right = planBulkRename(slots, { side: "right", prefix: "RW", start: 1, range: { from: 13, to: 20 } });
+    return {
+      left: left.moves.filter(m => m.from !== m.to),
+      right: right.moves.filter(m => m.from !== m.to),
+      conflicts: [...left.conflicts, ...right.conflicts],
+    };
+  }, [slots]);
+  const codeMoves = [...codePlan.left, ...codePlan.right];
+  const showCodes = !config.codesAppliedAt && codeMoves.length > 0;
+  const applyCodes = () => renameTables(codeMoves, { codesAppliedAt: new Date().toISOString() });
 
   const swapNames = async () => {
     const other = slots.find(s => s.id === swapWithId);
@@ -334,6 +356,42 @@ const TableLayout = () => {
 
   return (
     <div className="space-y-4">
+      {showCodes && (
+        <div className="glass-card p-5 border-primary/30">
+          <p className="text-sm text-foreground font-medium">Apply the new table names</p>
+          <p className="text-xs text-muted-foreground mt-1">
+            One click renames these tables. Everyone stays at their table, and their passes show the new names.
+          </p>
+          <div className="mt-3 grid md:grid-cols-2 gap-4 text-xs">
+            {([["left", codePlan.left], ["right", codePlan.right]] as const).map(([side, moves]) => (
+              <div key={side}>
+                <p className="font-semibold text-foreground mb-1">{WING_LABEL[side]} · {moves.length} table{moves.length !== 1 ? "s" : ""}</p>
+                {moves.length === 0 ? (
+                  <p className="text-muted-foreground italic">Nothing to rename.</p>
+                ) : (
+                  <ul className="grid grid-cols-2 gap-x-4 gap-y-0.5 max-h-40 overflow-y-auto pr-1">
+                    {moves.map(m => (
+                      <li key={m.slotId} className="flex items-center gap-1.5 text-muted-foreground">
+                        <span className="truncate">{m.from}</span>
+                        <ArrowRight className="w-3 h-3 flex-shrink-0" />
+                        <span className={codePlan.conflicts.includes(m.to) ? "text-red-400" : "text-primary"}>{m.to}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+          {codePlan.conflicts.length > 0 && (
+            <p className="text-xs text-red-400 mt-3">
+              Already used by another table: {codePlan.conflicts.join(", ")}. Rename that table first, then apply.
+            </p>
+          )}
+          <Button size="sm" className="mt-4" onClick={applyCodes} disabled={saving || codePlan.conflicts.length > 0}>
+            {saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}Apply New Names
+          </Button>
+        </div>
+      )}
       {showRenumber && (
         <div className="glass-card p-5 border-primary/30">
           <p className="text-sm text-foreground font-medium">Move your existing tables onto the {WING_LABEL.right}</p>

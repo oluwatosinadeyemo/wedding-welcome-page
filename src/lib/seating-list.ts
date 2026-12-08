@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import tpLogo from "@/assets/tp-logo.png";
 import type { SeatingGuest } from "@/hooks/use-seating-guests";
-import { buildSlots, compareTableNames, findSlot, HallConfig, WING_LABEL } from "./hall-layout";
+import { buildSlots, compareTableNames, HallConfig, WING_LABEL } from "./hall-layout";
 import { buildSeatingSummaryPdf } from "./table-lists-pdf";
 import { deliverFile } from "./download-file";
 
@@ -24,30 +24,34 @@ export function useLogoDataUrl() {
   return logo;
 }
 
-// Downloads every occupied table and its guests as a single A4 page,
-// or just one wing's tables (its VIP table included) when a side is given.
+// Downloads every table on the floor plan (empty ones too) with its guests as a single
+// A4 page, or just one wing's tables (its VIP table included) when a side is given.
+// Seated tables whose names aren't on the plan are added to the full list.
 export function downloadSeatingList(guests: SeatingGuest[], config: HallConfig, logo: string | null, side?: "left" | "right") {
   const slots = buildSlots(config);
   const byTable = new Map<string, SeatingGuest[]>();
   for (const g of guests) {
     const name = g.table_assignment?.trim();
     if (!name) continue;
-    if (!byTable.has(name)) byTable.set(name, []);
-    byTable.get(name)!.push(g);
+    const key = name.toLowerCase();
+    if (!byTable.has(key)) byTable.set(key, []);
+    byTable.get(key)!.push(g);
   }
-  const names = Array.from(byTable.keys())
-    .filter(name => !side || findSlot(slots, name)?.side === side)
-    .sort(compareTableNames);
-  const tables = names.map(name => {
-    const slot = findSlot(slots, name);
-    return {
-      name,
-      guests: byTable.get(name)!.slice().sort((a, b) => a.full_name.localeCompare(b.full_name)),
+  const byName = (a: SeatingGuest, b: SeatingGuest) => a.full_name.localeCompare(b.full_name);
+  const onPlan = slots
+    .filter(s => !side || s.side === side)
+    .map(s => ({
+      name: s.label,
+      guests: (byTable.get(s.label.trim().toLowerCase()) ?? []).slice().sort(byName),
       // A one-wing list already says the wing in its title.
-      wing: slot && !side ? WING_LABEL[slot.side] : null,
-      capacity: slot?.seats,
-    };
-  });
+      wing: side ? null : WING_LABEL[s.side],
+      capacity: s.seats,
+    }));
+  const placed = new Set(slots.map(s => s.label.trim().toLowerCase()));
+  const offPlan = side ? [] : Array.from(byTable.entries())
+    .filter(([key]) => !placed.has(key))
+    .map(([, gs]) => ({ name: gs[0].table_assignment!.trim(), guests: gs.slice().sort(byName), wing: "Not on plan" }));
+  const tables = [...onPlan, ...offPlan].sort((a, b) => compareTableNames(a.name, b.name));
   const wing = side ? WING_LABEL[side] : null;
   const file = wing ? `tosin-pelumi-seating-list-${wing.toLowerCase().replace(/\s+/g, "-")}.pdf` : "tosin-pelumi-seating-list.pdf";
   void deliverFile(buildSeatingSummaryPdf(tables, logo, wing), file);

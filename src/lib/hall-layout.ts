@@ -7,6 +7,8 @@ export interface HallConfig {
   labels: Record<string, string>;
   // Set once existing table names have been moved onto numbered right-wing tables.
   renumberedAt?: string;
+  // Set once the LW/RW table codes have been applied from Table Layout.
+  codesAppliedAt?: string;
 }
 
 // The entrance arrows and every wing reference across the dashboard use these names.

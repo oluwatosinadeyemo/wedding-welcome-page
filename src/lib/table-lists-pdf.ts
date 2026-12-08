@@ -118,7 +118,9 @@ export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUr
 
   // Largest text size (and fewest columns) at which every table fits.
   const lineHeight = (size: number) => size * 0.3528 * 1.35;
-  const blockHeight = (t: SeatingSummaryTable, size: number) => lineHeight(size) * (1.35 + t.guests.length) + lineHeight(size) * 0.7;
+  // Name line, details line, then one line per guest (empty tables have none).
+  const blockHeight = (t: SeatingSummaryTable, size: number) =>
+    lineHeight(size) * (t.guests.length ? 2.15 + t.guests.length : 2.05) + lineHeight(size) * 0.6;
   const fits = (size: number, cols: number) => {
     let col = 0;
     let y = top;
@@ -158,42 +160,54 @@ export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUr
     if (y + h > bottom && y > top) { col++; y = top; }
     const x = left + col * (colWidth + gutter);
 
-    // Table name, with wing and seat count on the right.
-    // Seats taken; the wing goes in only when the name doesn't already say it (LW/RW codes do).
+    // Table name on its own line so it's never cut short; details on a small line below.
+    // The wing is left out when the name already says it (LW/RW codes do).
     const code = /^(LW|RW)\b/i.test(t.name.trim());
-    const meta = [code ? null : t.wing, t.capacity ? `${seatsOf(t)}/${t.capacity}` : `${seatsOf(t)} seats`].filter(Boolean).join("  ·  ");
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(size * 0.78);
-    // Over-full tables stand out in red.
-    if (t.capacity && seatsOf(t) > t.capacity) doc.setTextColor(200, 40, 40);
-    else doc.setTextColor(110, 110, 125);
-    const metaWidth = doc.getTextWidth(meta);
-    doc.text(meta, x + colWidth, y + lh * 0.9, { align: "right" });
+    const free = t.capacity ? t.capacity - seatsOf(t) : 0;
+    const meta = [
+      code ? null : t.wing,
+      t.guests.length === 0
+        ? (t.capacity ? `Empty, ${t.capacity} seats free` : "Empty")
+        : t.capacity ? `${seatsOf(t)}/${t.capacity} seated` : `${seatsOf(t)} seated`,
+      t.guests.length > 0 && free > 0 ? `${free} free` : null,
+    ].filter(Boolean).join("  ·  ");
     doc.setFont("times", "bold");
     doc.setFontSize(size * 1.1);
     doc.setTextColor(16, 24, 48);
-    doc.text(clip(t.name, colWidth - metaWidth - 2), x, y + lh * 0.9);
+    doc.text(clip(t.name, colWidth), x, y + lh * 0.9);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(size * 0.72);
+    // Over-full tables stand out in red.
+    if (t.capacity && seatsOf(t) > t.capacity) doc.setTextColor(200, 40, 40);
+    else doc.setTextColor(110, 110, 125);
+    doc.text(clip(meta, colWidth), x, y + lh * 1.7);
     doc.setDrawColor(16, 24, 48);
     doc.setLineWidth(0.3);
-    doc.line(x, y + lh * 1.15, x + colWidth, y + lh * 1.15);
+    doc.line(x, y + lh * 1.95, x + colWidth, y + lh * 1.95);
 
     doc.setFont("times", "normal");
     doc.setFontSize(size);
     doc.setTextColor(16, 16, 24);
     t.guests.forEach((g, i) => {
       const extra = g.seats > 1 ? `  (+${g.seats - 1})` : "";
-      doc.text(clip(`${g.full_name}${extra}`, colWidth), x, y + lh * (1.35 + i + 0.85));
+      doc.text(clip(`${g.full_name}${extra}`, colWidth), x, y + lh * (2.15 + i + 0.85));
     });
     y += h;
   }
 
   const guestCount = tables.reduce((n, t) => n + t.guests.length, 0);
   const seatCount = tables.reduce((n, t) => n + seatsOf(t), 0);
+  const capacity = tables.reduce((n, t) => n + (t.capacity ?? 0), 0);
+  const emptyCount = tables.filter(t => t.guests.length === 0).length;
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);
   doc.setTextColor(110, 110, 125);
   doc.text(
-    `${tables.length} table${tables.length !== 1 ? "s" : ""}  ·  ${guestCount} guests  ·  ${seatCount} seats`,
+    [
+      `${tables.length} table${tables.length !== 1 ? "s" : ""}${emptyCount ? ` (${emptyCount} empty)` : ""}`,
+      `${guestCount} guests`,
+      capacity ? `${seatCount} of ${capacity} seats taken` : `${seatCount} seats`,
+    ].join("  ·  "),
     W / 2, 292, { align: "center" }
   );
   return doc.output("blob");
