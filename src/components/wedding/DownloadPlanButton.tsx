@@ -5,6 +5,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
@@ -15,8 +17,8 @@ interface Props {
   config: HallConfig;
   slots: Slot[];
   occupancy?: Record<string, number>;
-  /** Adds "Seating list" to the menu: every table and its guests on one page. */
-  onSeatingList?: () => void;
+  /** Adds seating lists to the menu: every table and its guests on one page, or one wing's. */
+  onSeatingList?: (side?: "left" | "right") => void;
 }
 
 // Saves the whole floor plan as a PNG image or an A4 PDF.
@@ -44,10 +46,17 @@ export default function DownloadPlanButton({ config, slots, occupancy, onSeating
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        <DropdownMenuLabel className="text-xs text-muted-foreground font-normal">Floor plan</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => save("pdf")}>PDF (A4, for printing)</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => save("png")}>Image (PNG)</DropdownMenuItem>
         {onSeatingList && (
-          <DropdownMenuItem onSelect={onSeatingList}>Seating list, all tables on one page (PDF)</DropdownMenuItem>
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-xs text-muted-foreground font-normal">Seating list, one page (PDF)</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => onSeatingList()}>All tables</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onSeatingList("right")}>Right Wing only</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onSeatingList("left")}>Left Wing only</DropdownMenuItem>
+          </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

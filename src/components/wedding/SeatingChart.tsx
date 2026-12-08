@@ -339,6 +339,8 @@ const SeatingChart = () => {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={() => downloadSeatingList(guests, hall, logoDataUrl)}>All tables on one page</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => downloadSeatingList(guests, hall, logoDataUrl, "right")}>Right Wing only, one page</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => downloadSeatingList(guests, hall, logoDataUrl, "left")}>Left Wing only, one page</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setPrintTables(allTableNames)}>One page per table</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

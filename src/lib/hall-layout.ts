@@ -120,12 +120,19 @@ export const tableNumber = (slot: Pick<Slot, "label">): number | null => {
 export const findSlot = (slots: Slot[], tableName: string | null | undefined) =>
   tableName ? slots.find(s => s.label.trim().toLowerCase() === tableName.trim().toLowerCase()) ?? null : null;
 
-// Orders table names the way people number them: "Table 2" before "Table 10", then A–Z.
+// Orders table names the way people number them: "Table 2" before "Table 10", coded
+// tables grouped by code in legend order (GF, GM, BF, RW, LW), then anything else A–Z.
 export const compareTableNames = (a: string, b: string) => {
-  const na = parseInt(a.replace(/\D/g, ""), 10);
-  const nb = parseInt(b.replace(/\D/g, ""), 10);
-  if (!isNaN(na) && !isNaN(nb)) return na - nb || a.localeCompare(b);
-  if (!isNaN(na) !== !isNaN(nb)) return isNaN(na) ? 1 : -1;
+  const ca = tableCode(a);
+  const cb = tableCode(b);
+  if (ca && cb) {
+    const rank = (p: string) => {
+      const i = TABLE_CODE_LEGEND.findIndex(([code]) => code === p);
+      return i === -1 ? (p === "TABLE" ? -1 : TABLE_CODE_LEGEND.length) : i;
+    };
+    return rank(ca.prefix) - rank(cb.prefix) || ca.prefix.localeCompare(cb.prefix) || ca.num - cb.num;
+  }
+  if (!!ca !== !!cb) return ca ? -1 : 1;
   return a.localeCompare(b);
 };
 
@@ -155,4 +162,46 @@ export function moveTableLabels(config: HallConfig, slots: Slot[], fromId: strin
   const to = slots.find(s => s.id === toId);
   if (!from || !to || from.id === to.id) return config.labels;
   return { ...config.labels, [to.id]: from.label, [from.id]: to.label };
+}
+
+// Short codes used in table names ("LW - 01"); spelled out on the printed seating list.
+export const TABLE_CODE_LEGEND: [string, string][] = [
+  ["GF", "Groom's Family"],
+  ["GM", "Groomsmen"],
+  ["BF", "Bride's Friends"],
+  ["RW", "Right Wing"],
+  ["LW", "Left Wing"],
+];
+
+export const formatTableCode = (prefix: string, n: number) => `${prefix} - ${String(n).padStart(2, "0")}`;
+
+// Splits a table name into its prefix and number: "Table 7" → TABLE 7, "LW - 01" → LW 1.
+export function tableCode(label: string): { prefix: string; num: number } | null {
+  const m = /^([A-Za-z]{1,6})\s*-?\s*(\d{1,3})$/.exec(label.trim());
+  return m ? { prefix: m[1].toUpperCase(), num: Number(m[2]) } : null;
+}
+
+export interface BulkRenameOptions {
+  side: "left" | "right";
+  prefix: string;
+  start: number;
+  /** Only rename tables currently called "Table <from>" to "Table <to>"; omit to rename the whole wing. */
+  range?: { from: number; to: number };
+}
+
+// Works out new names for a wing's round tables: the whole wing in plan order,
+// or just a run of "Table N" tables in number order. Flags names already in use.
+export function planBulkRename(slots: Slot[], { side, prefix, start, range }: BulkRenameOptions) {
+  const wing = slots.filter(s => s.kind === "round" && s.side === side);
+  const chosen = range
+    ? wing
+        .filter(s => { const n = tableNumber(s); return n !== null && n >= range.from && n <= range.to; })
+        .sort((a, b) => (tableNumber(a) ?? 0) - (tableNumber(b) ?? 0))
+    : wing.sort((a, b) => a.number - b.number);
+  const code = prefix.trim().toUpperCase();
+  const moves = chosen.map((s, i) => ({ slotId: s.id, from: s.label, to: formatTableCode(code, start + i) }));
+  const renamed = new Set(moves.map(m => m.slotId));
+  const taken = new Set(slots.filter(s => !renamed.has(s.id)).map(s => s.label.trim().toLowerCase()));
+  const conflicts = moves.filter(m => taken.has(m.to.toLowerCase())).map(m => m.to);
+  return { moves, conflicts };
 }
