@@ -166,14 +166,26 @@ export function moveTableLabels(config: HallConfig, slots: Slot[], fromId: strin
   return { ...config.labels, [to.id]: from.label, [from.id]: to.label };
 }
 
-// Short codes used in table names ("LW - 01"); spelled out on the printed seating list.
+// Short codes used in table names; spelled out on the printed seating lists. The order here
+// is also the order tables are listed in: right-wing codes first, then left-wing ones.
 export const TABLE_CODE_LEGEND: [string, string][] = [
   ["GF", "Groom's Family"],
   ["GM", "Groomsmen"],
   ["BF", "Bride's Friends"],
   ["RW", "Right Wing"],
+  ["EF", "Erinfolami Family"],
+  ["SF", "Soaga Family"],
   ["LW", "Left Wing"],
 ];
+
+// Which codes each wing's seating list explains.
+const WING_CODES: Record<"left" | "right", string[]> = {
+  right: ["GF", "GM", "BF", "RW"],
+  left: ["EF", "SF", "LW"],
+};
+
+export const legendFor = (side?: "left" | "right") =>
+  side ? TABLE_CODE_LEGEND.filter(([code]) => WING_CODES[side].includes(code)) : TABLE_CODE_LEGEND;
 
 export const formatTableCode = (prefix: string, n: number) => `${prefix} - ${String(n).padStart(2, "0")}`;
 

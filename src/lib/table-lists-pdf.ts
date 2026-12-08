@@ -66,7 +66,12 @@ export interface SeatingSummaryTable {
 
 // Every table and its guests on one A4 page: tables flow down columns, and the
 // text shrinks until everything fits.
-export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUrl: string | null, wing?: string | null): Blob {
+export function buildSeatingSummaryPdf(
+  tables: SeatingSummaryTable[],
+  logoDataUrl: string | null,
+  wing?: string | null,
+  legend: [string, string][] = TABLE_CODE_LEGEND
+): Blob {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const W = 210;
   const left = 12;
@@ -90,9 +95,19 @@ export function buildSeatingSummaryPdf(tables: SeatingSummaryTable[], logoDataUr
   // Legend: what the codes in table names stand for.
   doc.setFillColor(240, 242, 248);
   doc.roundedRect(left, 33, right - left, 9, 1.5, 1.5, "F");
-  const legendParts = TABLE_CODE_LEGEND.map(([code, meaning]) => ({ code, meaning: ` ${meaning}` }));
+  const legendParts = legend.map(([code, meaning]) => ({ code, meaning: ` ${meaning}` }));
   const sep = "     ";
-  doc.setFontSize(9);
+  // Shrinks a little if the full seven-code legend would run past the strip.
+  let legendSize = 9;
+  const measure = () => {
+    doc.setFontSize(legendSize);
+    doc.setFont("helvetica", "bold");
+    const codes = legendParts.reduce((w, p) => w + doc.getTextWidth(p.code), 0);
+    doc.setFont("helvetica", "normal");
+    return codes + legendParts.reduce((w, p) => w + doc.getTextWidth(p.meaning), 0) + doc.getTextWidth(sep) * (legendParts.length - 1);
+  };
+  while (legendSize > 6 && measure() > right - left - 6) legendSize -= 0.5;
+  doc.setFontSize(legendSize);
   const partWidth = (p: { code: string; meaning: string }) => {
     doc.setFont("helvetica", "bold");
     const w = doc.getTextWidth(p.code);

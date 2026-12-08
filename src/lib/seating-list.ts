@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import tpLogo from "@/assets/tp-logo.png";
 import type { SeatingGuest } from "@/hooks/use-seating-guests";
-import { buildSlots, compareTableNames, HallConfig, WING_LABEL } from "./hall-layout";
+import { buildSlots, compareTableNames, HallConfig, legendFor, WING_LABEL } from "./hall-layout";
 import { buildSeatingSummaryPdf } from "./table-lists-pdf";
 import { deliverFile } from "./download-file";
 
@@ -54,5 +54,5 @@ export function downloadSeatingList(guests: SeatingGuest[], config: HallConfig, 
   const tables = [...onPlan, ...offPlan].sort((a, b) => compareTableNames(a.name, b.name));
   const wing = side ? WING_LABEL[side] : null;
   const file = wing ? `tosin-pelumi-seating-list-${wing.toLowerCase().replace(/\s+/g, "-")}.pdf` : "tosin-pelumi-seating-list.pdf";
-  void deliverFile(buildSeatingSummaryPdf(tables, logo, wing), file);
+  void deliverFile(buildSeatingSummaryPdf(tables, logo, wing, legendFor(side)), file);
 }
