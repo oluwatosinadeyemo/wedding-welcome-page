@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, Search, PanelRightClose, PanelRightOpen, Ticket, ExternalLink, Users, ArrowRight, Pencil, ArrowLeftRight, Move } from "lucide-react";
+import { Loader2, Search, PanelRightClose, PanelRightOpen, Ticket, ExternalLink, Users, ArrowRight, Pencil, ArrowLeftRight, Move, Replace } from "lucide-react";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
@@ -10,6 +10,7 @@ import { useToast } from "@/hooks/use-toast";
 import { buildSlots, DEFAULT_HALL_CONFIG, HallConfig, moveTableLabels, normaliseConfig, tableNumber, planRightWingRenumber, Slot, slotPosition, WING_LABEL } from "@/lib/hall-layout";
 import FloorPlanSvg, { readFloorPlanTheme } from "./FloorPlanSvg";
 import DownloadPlanButton from "./DownloadPlanButton";
+import { downloadSeatingList, useLogoDataUrl } from "@/lib/seating-list";
 import { useSeatingGuests, type SeatingGuest } from "@/hooks/use-seating-guests";
 
 type GuestEntry = SeatingGuest;
@@ -32,13 +33,14 @@ const TableLayout = () => {
   const [selectedGuestId, setSelectedGuestId] = useState<string | null>(null);
   const [showInspector, setShowInspector] = useState(true);
   const [renumbering, setRenumbering] = useState(false);
-  const [editMode, setEditMode] = useState<"rename" | "swap" | null>(null);
+  const [editMode, setEditMode] = useState<"rename" | "swap" | "swapNames" | null>(null);
   const [nameInput, setNameInput] = useState("");
   const [swapWithId, setSwapWithId] = useState("");
   const [saving, setSaving] = useState(false);
   // Table being moved: the next tap on the plan picks its new spot.
   const [moving, setMoving] = useState<Slot | null>(null);
   const planRef = useRef<HTMLDivElement>(null);
+  const logoDataUrl = useLogoDataUrl();
   const { toast } = useToast();
   const theme = useMemo(() => readFloorPlanTheme(), []);
 
@@ -208,6 +210,29 @@ const TableLayout = () => {
   };
 
   // Swaps everyone at the selected table with everyone at another table (either can be empty).
+  // Two tables trade names; everyone stays in their chair, so their passes show the other number.
+  const swapNames = async () => {
+    const other = slots.find(s => s.id === swapWithId);
+    if (!selected || !other) return;
+    setSaving(true);
+    try {
+      const here = seated.map(g => g.id);
+      const there = guestsAt(other).map(g => g.id);
+      await moveGuests(here, other.label);
+      await moveGuests(there, selected.label);
+      await saveLayout(normaliseConfig({
+        ...config,
+        labels: { ...config.labels, [selected.id]: other.label, [other.id]: selected.label },
+      }));
+      toast({ title: `${selected.label} and ${other.label} swapped names`, description: "Everyone stays where they're sitting." });
+      setEditMode(null);
+    } catch (err: any) {
+      toast({ title: "Could not swap the names", description: err.message, variant: "destructive" });
+    }
+    setSaving(false);
+    await fetchGuests();
+  };
+
   const swapTables = async () => {
     const other = slots.find(s => s.id === swapWithId);
     if (!selected || !other) return;
@@ -303,7 +328,12 @@ const TableLayout = () => {
           />
         </div>
         <div className="flex flex-wrap gap-2">
-          <DownloadPlanButton config={config} slots={slots} occupancy={occupancy} />
+          <DownloadPlanButton
+            config={config}
+            slots={slots}
+            occupancy={occupancy}
+            onSeatingList={() => downloadSeatingList(guests, config, logoDataUrl)}
+          />
           <Link to="/pass" target="_blank">
             <Button variant="outline" size="sm" className="border-primary/30 text-primary hover:bg-primary/10">
               <Ticket className="w-4 h-4 mr-1" />Digital Pass
@@ -407,6 +437,9 @@ const TableLayout = () => {
                     <Button variant="outline" size="sm" className="border-border/50 h-8" onClick={() => { setSwapWithId(""); setEditMode("swap"); }}>
                       <ArrowLeftRight className="w-3.5 h-3.5 mr-1" />Swap Guests
                     </Button>
+                    <Button variant="outline" size="sm" className="border-border/50 h-8" onClick={() => { setSwapWithId(""); setEditMode("swapNames"); }}>
+                      <Replace className="w-3.5 h-3.5 mr-1" />Swap Names
+                    </Button>
                     <Button variant="outline" size="sm" className={`h-8 ${moving?.id === selected.id ? "border-primary/50 text-primary" : "border-border/50"}`} onClick={startMove}>
                       <Move className="w-3.5 h-3.5 mr-1" />Move Table
                     </Button>
@@ -504,7 +537,7 @@ const TableLayout = () => {
       <Dialog open={!!editMode && !!selected} onOpenChange={o => !o && setEditMode(null)}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle className="font-serif">{editMode === "rename" ? `Rename ${selected?.label}` : `Swap guests at ${selected?.label}`}</DialogTitle>
+            <DialogTitle className="font-serif">{editMode === "rename" ? `Rename ${selected?.label}` : editMode === "swapNames" ? `Swap the name ${selected?.label}` : `Swap guests at ${selected?.label}`}</DialogTitle>
           </DialogHeader>
           {editMode === "rename" ? (
             <div className="space-y-2">
@@ -525,14 +558,16 @@ const TableLayout = () => {
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                The two groups trade places. Pick an empty table to move this group there.
+                {editMode === "swapNames"
+                  ? "The two tables trade names and numbers. Nobody moves; their passes show the new table number."
+                  : "The two groups trade places. Pick an empty table to move this group there."}
               </p>
             </div>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditMode(null)}>Cancel</Button>
-            <Button onClick={editMode === "rename" ? renameTable : swapTables} disabled={saving || (editMode === "rename" ? !nameInput.trim() : !swapWithId)}>
-              {saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}{editMode === "rename" ? "Save Name" : "Swap"}
+            <Button onClick={editMode === "rename" ? renameTable : editMode === "swapNames" ? swapNames : swapTables} disabled={saving || (editMode === "rename" ? !nameInput.trim() : !swapWithId)}>
+              {saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}{editMode === "rename" ? "Save Name" : editMode === "swapNames" ? "Swap Names" : "Swap Guests"}
             </Button>
           </DialogFooter>
         </DialogContent>

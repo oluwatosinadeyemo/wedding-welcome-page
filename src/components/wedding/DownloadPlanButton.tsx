@@ -15,10 +15,12 @@ interface Props {
   config: HallConfig;
   slots: Slot[];
   occupancy?: Record<string, number>;
+  /** Adds "Seating list" to the menu: every table and its guests on one page. */
+  onSeatingList?: () => void;
 }
 
 // Saves the whole floor plan as a PNG image or an A4 PDF.
-export default function DownloadPlanButton({ config, slots, occupancy }: Props) {
+export default function DownloadPlanButton({ config, slots, occupancy, onSeatingList }: Props) {
   const [busy, setBusy] = useState(false);
   const { toast } = useToast();
 
@@ -38,12 +40,15 @@ export default function DownloadPlanButton({ config, slots, occupancy }: Props) 
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" className="border-border/50" disabled={busy}>
           {busy ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Download className="w-4 h-4 mr-1" />}
-          Download Plan
+          Download
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => save("pdf")}>PDF (A4, for printing)</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => save("png")}>Image (PNG)</DropdownMenuItem>
+        {onSeatingList && (
+          <DropdownMenuItem onSelect={onSeatingList}>Seating list, all tables on one page (PDF)</DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
