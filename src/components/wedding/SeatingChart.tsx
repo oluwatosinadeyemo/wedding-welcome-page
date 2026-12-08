@@ -15,9 +15,15 @@ import {
 } from "lucide-react";
 import { buildSlots, compareTableNames, DEFAULT_HALL_CONFIG, normaliseConfig, type HallConfig } from "@/lib/hall-layout";
 import { useSeatingGuests, type SeatingGuest } from "@/hooks/use-seating-guests";
-import tpLogo from "@/assets/tp-logo.png";
 import { buildTableListsPdf } from "@/lib/table-lists-pdf";
 import { deliverFile } from "@/lib/download-file";
+import { downloadSeatingList, useLogoDataUrl } from "@/lib/seating-list";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import FloorPlanEditor from "./FloorPlanEditor";
 
 
@@ -89,17 +95,7 @@ const SeatingChart = () => {
     })();
   }, []);
 
-  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
-  useEffect(() => {
-    const img = new Image();
-    img.onload = () => {
-      const c = document.createElement("canvas");
-      c.width = img.naturalWidth; c.height = img.naturalHeight;
-      c.getContext("2d")?.drawImage(img, 0, 0);
-      setLogoDataUrl(c.toDataURL("image/png"));
-    };
-    img.src = tpLogo;
-  }, []);
+  const logoDataUrl = useLogoDataUrl();
 
   // Generate the PDF synchronously inside the click so phones keep the download/share permission.
   useEffect(() => {
@@ -331,14 +327,21 @@ const SeatingChart = () => {
         {brideCount > 0 && <span className="text-purple-400 font-medium">{brideCount} bride's side</span>}
         {groomCount > 0 && <span className="text-blue-400 font-medium">{groomCount} groom's side</span>}
         {unassigned.length > 0 && <span className="text-yellow-500 font-medium">{unassigned.length} unassigned</span>}
-        <button
-          onClick={() => setPrintTables(allTableNames)}
-          disabled={allTableNames.length === 0}
-          className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors border border-border/50 rounded-lg px-3 py-1.5 disabled:opacity-40"
-        >
-          <Printer className="w-3.5 h-3.5" />
-          Download Table Lists (PDF)
-        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              disabled={allTableNames.length === 0}
+              className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors border border-border/50 rounded-lg px-3 py-1.5 disabled:opacity-40"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Download Table Lists (PDF)
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => downloadSeatingList(guests, hall, logoDataUrl)}>All tables on one page</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setPrintTables(allTableNames)}>One page per table</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <button
           onClick={handleExportCSV}
           className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors border border-border/50 rounded-lg px-3 py-1.5"
