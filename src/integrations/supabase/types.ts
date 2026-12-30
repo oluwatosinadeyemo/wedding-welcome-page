@@ -29,6 +29,7 @@ export type Database = {
           tailor: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number | null
           created_at?: string
@@ -74,6 +75,7 @@ export type Database = {
           tailor: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number | null
           created_at?: string
@@ -121,6 +123,7 @@ export type Database = {
           table_assignment: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           checked_in?: boolean
           checked_in_at?: string | null
@@ -157,17 +160,18 @@ export type Database = {
       }
       hall_layout: {
         Row: {
-          config: Json
+          config: NonNullable<Json>
           id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
-          config?: Json
+          config?: NonNullable<Json>
           id?: string
           updated_at?: string
         }
         Update: {
-          config?: Json
+          config?: NonNullable<Json>
           id?: string
           updated_at?: string
         }
@@ -187,6 +191,7 @@ export type Database = {
           room_category: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           check_in?: string | null
           check_out?: string | null
@@ -225,6 +230,7 @@ export type Database = {
           submitted_at: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           attending: string
           guest_id: string
@@ -261,6 +267,7 @@ export type Database = {
           raw_value: string
           scanned_at: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           label?: string | null
@@ -290,6 +297,7 @@ export type Database = {
           uploaded_by: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           caption?: string | null
           category?: string | null
